@@ -19,7 +19,10 @@ use std::{
     thread,
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, LogicalUnit, Manager, PhysicalPosition, PhysicalSize, State,
+    WebviewWindow, WindowEvent, WindowSizeConstraints,
+};
 use tauri_plugin_global_shortcut::ShortcutState;
 
 struct UiError(anyhow::Error);
@@ -46,6 +49,10 @@ enum Stage {
 struct Toast {
     id: i64,
     name: String,
+    #[serde(skip)]
+    size: LogicalSize<u32>,
+    #[serde(skip)]
+    monitor: tauri::Monitor,
 }
 
 struct Desktop {
@@ -74,11 +81,15 @@ fn locate(w: &WebviewWindow, m: &tauri::Monitor, p: PhysicalPosition<i32>) -> Re
 }
 
 fn corner(w: &WebviewWindow, m: &tauri::Monitor) -> Result<()> {
-    let area = m.work_area();
     let size = w
         .outer_size()?
         .to_logical::<f64>(w.scale_factor()?)
         .to_physical::<u32>(m.scale_factor());
+    corner_with_size(w, m, size)
+}
+
+fn corner_with_size(w: &WebviewWindow, m: &tauri::Monitor, size: PhysicalSize<u32>) -> Result<()> {
+    let area = m.work_area();
     let pad = (16. * m.scale_factor()).round() as u32;
     locate(
         w,
@@ -106,7 +117,7 @@ fn cancel(app: &AppHandle) -> Result<()> {
 
 fn history(app: &AppHandle) -> Result<()> {
     cancel(app)?;
-    window(app, "toast")?.hide()?;
+    dismiss_toast(app)?;
     let w = window(app, "main")?;
     corner(&w, &capture::pointer_monitor(app)?)?;
     w.show()?;
@@ -146,7 +157,7 @@ fn begin(app: &AppHandle) -> Result<()> {
             .lock()
             .setting("mode")?
             .unwrap_or_else(|| "region".into());
-        window(app, "toast")?.hide()?;
+        dismiss_toast(app)?;
         window(app, "main")?.hide()?;
         // Wait for the compositor to present the desktop before freezing the pixels.
         thread::sleep(Duration::from_millis(170));
@@ -219,24 +230,64 @@ fn copy_pixels(state: &Desktop, pixels: &image::RgbaImage) -> Result<()> {
     Ok(())
 }
 
-fn show_toast(app: &AppHandle, info: Toast, m: &tauri::Monitor) -> Result<()> {
-    let id = info.id;
-    let state = app.state::<Desktop>();
-    *state.toast.lock() = Some(info.clone());
-    let toast = window(app, "toast")?;
-    corner(&toast, m)?;
+fn preview_size(width: u32, height: u32) -> LogicalSize<u32> {
+    // Fit the full image inside 176 × 112 points, with a three-point frame on each side.
+    let scale = (176.0 / f64::from(width.max(1)))
+        .min(112.0 / f64::from(height.max(1)))
+        .min(1.0);
+    let edge = |v: u32| (f64::from(v) * scale).round().max(24.0) as u32 + 6;
+    LogicalSize::new(edge(width), edge(height))
+}
+
+fn dismiss_toast(app: &AppHandle) -> Result<()> {
+    app.state::<Desktop>().toast.lock().take();
+    window(app, "toast")?.hide()?;
+    Ok(())
+}
+
+fn queue_toast(app: &AppHandle, info: Toast) -> Result<()> {
+    *app.state::<Desktop>().toast.lock() = Some(info.clone());
     app.emit_to("toast", "saved", info)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn present_toast(app: AppHandle, id: i64) -> Ui<()> {
+    let state = app.state::<Desktop>();
+    let pending = state.toast.lock();
+    let Some(info) = pending.as_ref().filter(|t| t.id == id) else {
+        return Ok(());
+    };
+    let toast = window(&app, "toast")?;
+    let size = info.size;
+    let width = Some(LogicalUnit(f64::from(size.width)).into());
+    let height = Some(LogicalUnit(f64::from(size.height)).into());
+    toast.set_size_constraints(WindowSizeConstraints {
+        min_width: width,
+        max_width: width,
+        min_height: height,
+        max_height: height,
+    })?;
+    toast.set_size(size)?;
+    let physical = size.to_physical(info.monitor.scale_factor());
+    corner_with_size(&toast, &info.monitor, physical)?;
     toast.show()?;
-    let app = app.clone();
+    // Some window managers choose their own position when mapping a window for the first time.
+    corner_with_size(&toast, &info.monitor, physical)?;
+    drop(pending);
     thread::spawn(move || {
         thread::sleep(Duration::from_secs(5));
-        let state = app.state::<Desktop>();
-        let current = state.toast.lock().as_ref().is_some_and(|t| t.id == id);
-        if current {
-            if let Ok(w) = window(&app, "toast") {
-                let _ = w.hide();
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let state = handle.state::<Desktop>();
+            let mut pending = state.toast.lock();
+            if pending.as_ref().is_some_and(|t| t.id == id) {
+                pending.take();
+                if let Ok(w) = window(&handle, "toast") {
+                    let _ = w.hide();
+                }
             }
-        }
+        });
     });
     Ok(())
 }
@@ -338,7 +389,15 @@ fn finish(app: &AppHandle, token: u64, selection: Selection) -> Result<()> {
         } else if !matches!(*state.stage.lock(), Stage::Saving { queued: true })
             && !window(app, "main")?.is_visible()?
         {
-            show_toast(app, Toast { id, name }, &monitor)?;
+            queue_toast(
+                app,
+                Toast {
+                    id,
+                    name,
+                    size: preview_size(shot.pixels.width(), shot.pixels.height()),
+                    monitor,
+                },
+            )?;
         }
         Ok(())
     })();
@@ -561,6 +620,7 @@ fn main() {
             open_history,
             hide_history,
             last_toast,
+            present_toast,
             list_captures,
             thumbnail,
             copy_capture,
