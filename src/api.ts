@@ -1,0 +1,79 @@
+import { invoke } from '@tauri-apps/api/core';
+export { invoke };
+export { listen } from '@tauri-apps/api/event';
+
+export interface Capture {
+  id: number;
+  name: string;
+  app: string;
+  createdAt: number;
+  archivedAt: number | null;
+  deleteAt: number | null;
+  width: number;
+  height: number;
+}
+export interface Keys {
+  capture: string;
+  history: string;
+}
+export interface Preferences {
+  keys: Keys;
+  warning: string;
+  mac: boolean;
+}
+export type Mode = 'region' | 'window' | 'screen' | 'freeform';
+export interface Point {
+  x: number;
+  y: number;
+}
+export interface Rect extends Point {
+  w: number;
+  h: number;
+}
+export interface Target {
+  id: number;
+  title: string;
+  app: string;
+  rect: Rect;
+}
+export interface Frame {
+  token: number;
+  mac: boolean;
+  mode: Mode;
+  windows: Target[];
+  width: number;
+  height: number;
+}
+export interface Toast {
+  id: number;
+  name: string;
+}
+
+export function displayKeys(value: string, mac: boolean): string[] {
+  const names: Record<string, string> = {
+    Control: 'Ctrl',
+    Command: mac ? '⌘' : 'Win',
+    Shift: mac ? '⇧' : 'Shift',
+    Alt: mac ? '⌥' : 'Alt',
+  };
+  return value.split('+').map((k) => names[k] || k.replace(/^(Key|Digit)/, ''));
+}
+
+export function dateGroup(seconds: number): string {
+  const date = new Date(seconds * 1000);
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (today.toDateString() === date.toDateString()) return '오늘';
+  if (yesterday.toDateString() === date.toDateString()) return '어제';
+  return date.toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric' });
+}
+
+export function localTime(seconds: number, day = false): string {
+  return new Date(seconds * 1000).toLocaleString('ko-KR', {
+    ...(day ? ({ month: 'numeric', day: 'numeric' } as const) : {}),
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
