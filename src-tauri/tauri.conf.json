@@ -13,6 +13,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "SnapContext",
         "acceptFirstMouse": true,
         "width": 464,
@@ -27,7 +28,9 @@
         "label": "capture",
         "url": "index.html?view=capture",
         "title": "SnapContext 캡처",
+        "acceptFirstMouse": true,
         "decorations": false,
+        "focus": false,
         "resizable": false,
         "alwaysOnTop": true,
         "skipTaskbar": true,

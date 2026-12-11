@@ -14,14 +14,14 @@ use serde::{Serialize, Serializer};
 use shortcuts::{Bindings, Keys};
 use std::{
     borrow::Cow,
-    path::PathBuf,
+    collections::{HashMap, HashSet},
     sync::atomic::{AtomicU64, Ordering},
     thread,
     time::Duration,
 };
 use tauri::{
     AppHandle, Emitter, LogicalSize, LogicalUnit, Manager, PhysicalPosition, PhysicalSize, State,
-    WebviewWindow, WindowEvent, WindowSizeConstraints,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent, WindowSizeConstraints,
 };
 use tauri_plugin_global_shortcut::ShortcutState;
 
@@ -41,8 +41,27 @@ type Ui<T> = std::result::Result<T, UiError>;
 enum Stage {
     Idle,
     Loading(u64),
-    Picking(Box<Frame>),
+    Picking(Picker),
     Saving { queued: bool },
+}
+
+const CAPTURE_WINDOW: &str = "capture";
+const CAPTURE_WINDOW_PREFIX: &str = "capture-";
+
+struct Picker {
+    token: u64,
+    mode: String,
+    frames: HashMap<String, Frame>,
+    ready: HashSet<String>,
+    focus: String,
+}
+
+#[derive(Serialize)]
+struct CaptureInfo {
+    token: u64,
+    mode: String,
+    #[serde(flatten)]
+    frame: FrameInfo,
 }
 
 #[derive(Clone, Serialize)]
@@ -59,10 +78,11 @@ struct Desktop {
     library: Mutex<Library>,
     bindings: Mutex<Bindings>,
     stage: Mutex<Stage>,
+    capture_preparation: Mutex<()>,
     sequence: AtomicU64,
     clipboard: Mutex<Option<Clipboard>>,
     toast: Mutex<Option<Toast>>,
-    dragging: Mutex<Vec<PathBuf>>,
+    dragging: Mutex<Option<sharing::ActiveDrag>>,
 }
 
 fn window(app: &AppHandle, label: &str) -> Result<WebviewWindow> {
@@ -101,28 +121,77 @@ fn corner_with_size(w: &WebviewWindow, m: &tauri::Monitor, size: PhysicalSize<u3
     )
 }
 
-fn cancel(app: &AppHandle) -> Result<()> {
-    let state = app.state::<Desktop>();
-    {
-        let mut stage = state.stage.lock();
-        match &mut *stage {
-            Stage::Saving { queued } => *queued = false,
-            _ => *stage = Stage::Idle,
+fn window_config<'a>(
+    app: &'a AppHandle,
+    label: &str,
+) -> Result<&'a tauri::utils::config::WindowConfig> {
+    app.config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == label)
+        .with_context(|| format!("창 설정을 찾을 수 없습니다 ({label})."))
+}
+
+fn capture_window_labels(app: &AppHandle, count: usize) -> Result<Vec<String>> {
+    let mut config = window_config(app, CAPTURE_WINDOW)?.clone();
+    let mut labels = vec![config.label.clone()];
+    for index in 1..count {
+        config.label = format!("{CAPTURE_WINDOW_PREFIX}{index}");
+        if app.get_webview_window(&config.label).is_none() {
+            WebviewWindowBuilder::from_config(app, &config)?.build()?;
         }
+        labels.push(config.label.clone());
     }
-    window(app, "capture")?.hide()?;
-    app.emit_to("capture", "capture-closed", ())?;
+    Ok(labels)
+}
+
+fn hide_picker(app: &AppHandle, picker: &Picker) -> Result<()> {
+    for label in picker.frames.keys() {
+        window(app, label)?.hide()?;
+    }
     Ok(())
 }
 
+fn cancel(app: &AppHandle, token: Option<u64>) -> Result<bool> {
+    let state = app.state::<Desktop>();
+    let closed = {
+        let mut stage = state.stage.lock();
+        if token.is_some_and(|t| !matches!(&*stage, Stage::Picking(p) if p.token == t)) {
+            return Ok(false);
+        }
+        if let Stage::Saving { queued } = &mut *stage {
+            *queued = false;
+            return Ok(false);
+        }
+        if let Stage::Picking(picker) = &*stage {
+            hide_picker(app, picker)?;
+        }
+        if let Stage::Picking(picker) = std::mem::replace(&mut *stage, Stage::Idle) {
+            Some(picker.token)
+        } else {
+            None
+        }
+    };
+    if let Some(token) = closed {
+        app.emit("capture-closed", token)?;
+    }
+    Ok(closed.is_some())
+}
+
 fn history(app: &AppHandle) -> Result<()> {
-    cancel(app)?;
-    dismiss_toast(app)?;
+    show_history(app, &capture::pointer_monitor(app)?, None)
+}
+
+fn show_history(app: &AppHandle, monitor: &tauri::Monitor, capture_id: Option<i64>) -> Result<()> {
+    cancel(app, None)?;
+    dismiss_toast(app, None)?;
     let w = window(app, "main")?;
-    corner(&w, &capture::pointer_monitor(app)?)?;
+    corner(&w, monitor)?;
     w.show()?;
+    corner(&w, monitor)?;
     w.set_focus()?;
-    app.emit_to("main", "show-history", ())?;
+    app.emit_to("main", "show-history", capture_id)?;
     Ok(())
 }
 
@@ -151,35 +220,68 @@ fn begin(app: &AppHandle) -> Result<()> {
         }
     }
     let start = (|| -> Result<()> {
-        let monitor = capture::pointer_monitor(app)?;
+        // Window creation can block on the main thread. Serialize preparation without locking the picker.
+        let _preparation = state.capture_preparation.lock();
+        let monitors = app.available_monitors()?;
+        ensure!(!monitors.is_empty(), "화면을 찾을 수 없습니다.");
+        let focus = capture::pointer_monitor(app)
+            .ok()
+            .and_then(|pointed| {
+                monitors
+                    .iter()
+                    .position(|m| m.position() == pointed.position())
+            })
+            .unwrap_or(0);
         let mode = state
             .library
             .lock()
             .setting("mode")?
             .unwrap_or_else(|| "region".into());
-        dismiss_toast(app)?;
-        window(app, "main")?.hide()?;
-        // Wait for the compositor to present the desktop before freezing the pixels.
-        thread::sleep(Duration::from_millis(170));
-        let frame = Frame::grab(monitor, token, mode)?;
+        let labels = capture_window_labels(app, monitors.len())?;
+        let main = window(app, "main")?;
+        {
+            let stage = state.stage.lock();
+            if !matches!(*stage, Stage::Loading(t) if t == token) {
+                return Ok(());
+            }
+            dismiss_toast(app, None)?;
+            main.hide()?;
+        }
+        // A synchronous window query lets the event loop process both queued hide requests first.
+        main.is_visible()?;
+        if !matches!(*state.stage.lock(), Stage::Loading(t) if t == token) {
+            return Ok(());
+        }
+        capture::wait_for_desktop();
+        let frames = Frame::grab_all(monitors)?;
+        let focus = labels[focus].clone();
         {
             let mut stage = state.stage.lock();
             if !matches!(*stage,Stage::Loading(t) if t==token) {
                 return Ok(());
             }
-            *stage = Stage::Picking(Box::new(frame));
+            *stage = Stage::Picking(Picker {
+                token,
+                mode,
+                frames: labels.into_iter().zip(frames).collect(),
+                ready: HashSet::new(),
+                focus,
+            });
         }
-        app.emit_to("capture", "capture-ready", token)?;
+        app.emit("capture-ready", token)?;
         Ok(())
     })();
     if let Err(error) = start {
         let mut stage = state.stage.lock();
         let current = match &*stage {
             Stage::Loading(t) => *t == token,
-            Stage::Picking(f) => f.info.token == token,
+            Stage::Picking(picker) => picker.token == token,
             _ => false,
         };
         if current {
+            if let Stage::Picking(picker) = &*stage {
+                let _ = hide_picker(app, picker);
+            }
             *stage = Stage::Idle;
             return Err(error);
         }
@@ -199,7 +301,7 @@ fn trigger_capture(app: &AppHandle) {
 fn cleanup(app: &AppHandle) -> Result<()> {
     let state = app.state::<Desktop>();
     let drag = state.dragging.lock();
-    if !drag.is_empty() {
+    if drag.is_some() {
         return Ok(());
     }
     let result = state.library.lock().clean(now())?;
@@ -239,9 +341,13 @@ fn preview_size(width: u32, height: u32) -> LogicalSize<u32> {
     LogicalSize::new(edge(width), edge(height))
 }
 
-fn dismiss_toast(app: &AppHandle) -> Result<()> {
-    app.state::<Desktop>().toast.lock().take();
-    window(app, "toast")?.hide()?;
+fn dismiss_toast(app: &AppHandle, expected_id: Option<i64>) -> Result<()> {
+    let state = app.state::<Desktop>();
+    let mut pending = state.toast.lock();
+    if expected_id.is_none_or(|id| pending.as_ref().is_some_and(|t| t.id == id)) {
+        pending.take();
+        window(app, "toast")?.hide()?;
+    }
     Ok(())
 }
 
@@ -280,12 +386,13 @@ fn present_toast(app: AppHandle, id: i64) -> Ui<()> {
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             let state = handle.state::<Desktop>();
-            let mut pending = state.toast.lock();
-            if pending.as_ref().is_some_and(|t| t.id == id) {
-                pending.take();
-                if let Ok(w) = window(&handle, "toast") {
-                    let _ = w.hide();
-                }
+            let dragging_toast = state
+                .dragging
+                .lock()
+                .as_ref()
+                .and_then(|drag| drag.toast_id);
+            if dragging_toast != Some(id) {
+                let _ = dismiss_toast(&handle, Some(id));
             }
         });
     });
@@ -307,64 +414,105 @@ async fn start_capture(app: AppHandle) -> Ui<()> {
 }
 
 #[tauri::command]
-fn capture_info(state: State<Desktop>) -> Option<FrameInfo> {
+fn capture_info(w: WebviewWindow, state: State<Desktop>) -> Option<CaptureInfo> {
     match &*state.stage.lock() {
-        Stage::Picking(f) => Some(f.info.clone()),
+        Stage::Picking(picker) => picker.frames.get(w.label()).map(|frame| CaptureInfo {
+            token: picker.token,
+            mode: picker.mode.clone(),
+            frame: frame.info.clone(),
+        }),
         _ => None,
     }
 }
 
 #[tauri::command]
-fn capture_preview(state: State<Desktop>, token: u64) -> Ui<tauri::ipc::Response> {
-    match &*state.stage.lock() {
-        Stage::Picking(f) if f.info.token == token => {
-            Ok(tauri::ipc::Response::new(f.preview.clone()))
-        }
-        _ => Err(anyhow!("이미 닫힌 캡처입니다.").into()),
+fn capture_preview(
+    w: WebviewWindow,
+    state: State<Desktop>,
+    token: u64,
+) -> Ui<tauri::ipc::Response> {
+    let stage = state.stage.lock();
+    let frame = match &*stage {
+        Stage::Picking(picker) if picker.token == token => picker.frames.get(w.label()),
+        _ => None,
     }
+    .context("이미 닫힌 캡처입니다.")?;
+    Ok(tauri::ipc::Response::new(frame.preview.clone()))
 }
 
 #[tauri::command]
-fn reveal_capture(app: AppHandle, token: u64) -> Ui<()> {
+fn reveal_capture(app: AppHandle, w: WebviewWindow, token: u64) -> Ui<()> {
     let state = app.state::<Desktop>();
-    let m = match &*state.stage.lock() {
-        Stage::Picking(f) if f.info.token == token => f.monitor.clone(),
-        _ => return Ok(()),
+    let mut stage = state.stage.lock();
+    let Stage::Picking(picker) = &mut *stage else {
+        return Ok(());
     };
-    let w = window(&app, "capture")?;
-    locate(&w, &m, *m.position())?;
-    if cfg!(target_os = "macos") {
-        w.set_size(m.size().to_logical::<f64>(m.scale_factor()))?;
-    } else {
-        w.set_size(*m.size())?;
+    if picker.token != token || !picker.frames.contains_key(w.label()) {
+        return Ok(());
     }
-    w.show()?;
-    w.set_focus()?;
+    if !picker.ready.insert(w.label().into()) || picker.ready.len() != picker.frames.len() {
+        return Ok(());
+    }
+    for (label, frame) in &picker.frames {
+        let w = window(&app, label)?;
+        let m = &frame.monitor;
+        locate(&w, m, *m.position())?;
+        if cfg!(target_os = "macos") {
+            w.set_size(m.size().to_logical::<f64>(m.scale_factor()))?;
+        } else {
+            w.set_size(*m.size())?;
+        }
+        w.show()?;
+    }
+    window(&app, &picker.focus)?.set_focus()?;
     Ok(())
 }
 
 #[tauri::command]
-fn cancel_capture(app: AppHandle) -> Ui<()> {
-    Ok(cancel(&app)?)
+fn set_capture_mode(app: AppHandle, w: WebviewWindow, token: u64, mode: String) -> Ui<()> {
+    if !matches!(mode.as_str(), "region" | "window" | "screen" | "freeform") {
+        return Err(anyhow!("지원하지 않는 캡처 모드입니다.").into());
+    }
+    let state = app.state::<Desktop>();
+    {
+        let mut stage = state.stage.lock();
+        let Stage::Picking(picker) = &mut *stage else {
+            return Ok(());
+        };
+        if picker.token != token || !picker.frames.contains_key(w.label()) || picker.mode == mode {
+            return Ok(());
+        }
+        picker.mode.clone_from(&mode);
+    }
+    Ok(app.emit("capture-mode", (token, mode))?)
 }
 
-fn finish(app: &AppHandle, token: u64, selection: Selection) -> Result<()> {
+#[tauri::command]
+fn cancel_capture(app: AppHandle, token: u64) -> Ui<()> {
+    cancel(&app, Some(token))?;
+    Ok(())
+}
+
+fn finish(app: &AppHandle, label: &str, token: u64, selection: Selection) -> Result<()> {
     let state = app.state::<Desktop>();
     let frame = {
         let mut stage = state.stage.lock();
-        ensure!(
-            matches!(&*stage,Stage::Picking(f) if f.info.token==token),
-            "이미 닫힌 캡처입니다."
-        );
-        let Stage::Picking(f) = std::mem::replace(&mut *stage, Stage::Saving { queued: false })
+        let Stage::Picking(picker) = &*stage else {
+            return Ok(());
+        };
+        if picker.token != token || !picker.frames.contains_key(label) {
+            return Ok(());
+        }
+        hide_picker(app, picker)?;
+        let Stage::Picking(mut picker) =
+            std::mem::replace(&mut *stage, Stage::Saving { queued: false })
         else {
             unreachable!()
         };
-        f
+        picker.frames.remove(label).expect("capture frame exists")
     };
     let result = (|| -> Result<()> {
-        window(app, "capture")?.hide()?;
-        app.emit_to("capture", "capture-closed", ())?;
+        app.emit("capture-closed", token)?;
         let monitor = frame.monitor.clone();
         let mode = selection.mode();
         let shot = frame.finish(selection)?;
@@ -409,10 +557,15 @@ fn finish(app: &AppHandle, token: u64, selection: Selection) -> Result<()> {
 }
 
 #[tauri::command]
-async fn finish_capture(app: AppHandle, token: u64, selection: Selection) -> Ui<()> {
+async fn finish_capture(
+    app: AppHandle,
+    w: WebviewWindow,
+    token: u64,
+    selection: Selection,
+) -> Ui<()> {
     let result = tauri::async_runtime::spawn_blocking({
         let app = app.clone();
-        move || finish(&app, token, selection)
+        move || finish(&app, w.label(), token, selection)
     })
     .await?;
     if let Err(e) = result {
@@ -422,13 +575,17 @@ async fn finish_capture(app: AppHandle, token: u64, selection: Selection) -> Ui<
 }
 
 #[tauri::command]
-fn capture_failed(app: AppHandle, message: String) {
-    report(&app, anyhow!("캡처 미리보기를 열 수 없습니다. {message}"));
+fn capture_failed(app: AppHandle, token: u64, message: String) -> Ui<()> {
+    if cancel(&app, Some(token))? {
+        report(&app, anyhow!("캡처 미리보기를 열 수 없습니다. {message}"));
+    }
+    Ok(())
 }
 
 #[tauri::command]
-fn open_history(app: AppHandle) -> Ui<()> {
-    Ok(history(&app)?)
+fn open_history(app: AppHandle, capture_id: Option<i64>) -> Ui<()> {
+    let monitor = capture::pointer_monitor(&app)?;
+    Ok(show_history(&app, &monitor, capture_id)?)
 }
 
 #[tauri::command]
@@ -454,18 +611,49 @@ async fn thumbnail(state: State<'_, Desktop>, id: i64) -> Ui<tauri::ipc::Respons
 }
 
 #[tauri::command]
+async fn preview_capture(state: State<'_, Desktop>, id: i64) -> Ui<tauri::ipc::Response> {
+    let library = state.library.lock();
+    let png = std::fs::read(library.path(id)?)?;
+    Ok(tauri::ipc::Response::new(png))
+}
+
+#[tauri::command]
+fn open_capture(state: State<Desktop>, id: i64) -> Ui<()> {
+    let path = state.library.lock().path(id)?;
+    Ok(open::that_detached(path).context("캡처를 기본 앱으로 열 수 없습니다.")?)
+}
+
+#[tauri::command]
 async fn copy_capture(state: State<'_, Desktop>, id: i64) -> Ui<()> {
     let path = state.library.lock().path(id)?;
     Ok(copy_pixels(&state, &image::open(path)?.into_rgba8())?)
 }
 
 #[tauri::command]
-async fn schedule_deletion(app: AppHandle, ids: Vec<i64>, at: Option<i64>) -> Ui<()> {
+async fn set_capture_kept(app: AppHandle, ids: Vec<i64>, kept: bool) -> Ui<()> {
     app.state::<Desktop>()
         .library
         .lock()
-        .schedule(&ids, at, now())?;
+        .set_kept(&ids, kept, now())?;
     app.emit_to("main", "library-changed", ())?;
+    Ok(())
+}
+
+#[tauri::command]
+async fn delete_captures(app: AppHandle, ids: Vec<i64>) -> Ui<()> {
+    let result = {
+        let state = app.state::<Desktop>();
+        let drag = state.dragging.lock();
+        if drag.is_some() {
+            return Err(anyhow!("파일을 끌어 놓은 뒤 다시 삭제하세요.").into());
+        }
+        let result = state.library.lock().trash_selected(&ids, now())?;
+        result
+    };
+    app.emit_to("main", "library-changed", ())?;
+    if let Some(error) = result.errors.first() {
+        return Err(anyhow!("휴지통으로 보내지 못한 캡처가 있어요. {error}").into());
+    }
     Ok(())
 }
 
@@ -483,8 +671,8 @@ fn open_folder(state: State<Desktop>) -> Ui<()> {
 }
 
 #[tauri::command]
-fn drag_files(app: AppHandle, ids: Vec<i64>) -> Ui<()> {
-    Ok(sharing::start(&app, &ids)?)
+fn drag_files(w: WebviewWindow, ids: Vec<i64>) -> Ui<()> {
+    Ok(sharing::start(&w, &ids)?)
 }
 
 #[derive(Serialize)]
@@ -580,16 +768,32 @@ fn main() {
                     warning: String::new(),
                 }),
                 stage: Mutex::new(Stage::Idle),
+                capture_preparation: Mutex::new(()),
                 sequence: AtomicU64::new(0),
                 clipboard: Mutex::new(None),
                 toast: Mutex::new(None),
-                dragging: Mutex::new(Vec::new()),
+                dragging: Mutex::new(None),
             });
             shortcuts::initial(app.handle());
+            WebviewWindowBuilder::from_config(app.handle(), window_config(app.handle(), "main")?)?
+                .build()?;
             #[cfg(target_os = "linux")]
-            sharing::connect_gtk(app.handle())?;
+            for label in ["main", "toast"] {
+                sharing::connect_gtk(&window(app.handle(), label)?)?;
+            }
             tray(app.handle())?;
-            history(app.handle())?;
+            if let Some(primary) = app.primary_monitor()? {
+                show_history(app.handle(), &primary, None)?;
+            } else {
+                history(app.handle())?;
+            }
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+                let state = handle.state::<Desktop>();
+                let _preparation = state.capture_preparation.lock();
+                capture_window_labels(&handle, handle.available_monitors()?.len())?;
+                Ok(())
+            });
             let handle = app.handle().clone();
             thread::spawn(move || loop {
                 if let Err(e) = cleanup(&handle) {
@@ -602,8 +806,8 @@ fn main() {
         .on_window_event(|w, e| {
             if let WindowEvent::CloseRequested { api, .. } = e {
                 api.prevent_close();
-                if w.label() == "capture" {
-                    let _ = cancel(w.app_handle());
+                if w.label() == CAPTURE_WINDOW || w.label().starts_with(CAPTURE_WINDOW_PREFIX) {
+                    let _ = cancel(w.app_handle(), None);
                 } else {
                     let _ = w.hide();
                 }
@@ -614,6 +818,7 @@ fn main() {
             capture_info,
             capture_preview,
             reveal_capture,
+            set_capture_mode,
             cancel_capture,
             finish_capture,
             capture_failed,
@@ -623,8 +828,11 @@ fn main() {
             present_toast,
             list_captures,
             thumbnail,
+            preview_capture,
+            open_capture,
             copy_capture,
-            schedule_deletion,
+            set_capture_kept,
+            delete_captures,
             open_folder,
             drag_files,
             preferences,

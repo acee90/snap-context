@@ -3,6 +3,7 @@ use image::{DynamicImage, ImageFormat, RgbaImage};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::{
+    collections::HashSet,
     fs,
     io::{self, Cursor, Write},
     path::{Path, PathBuf},
@@ -11,6 +12,7 @@ use std::{
 use tempfile::NamedTempFile;
 
 const DAY: i64 = 86_400;
+const RETENTION: i64 = 30 * DAY;
 const RECENT_LIMIT: usize = 5;
 
 pub fn now() -> i64 {
@@ -120,7 +122,7 @@ impl Library {
     pub fn open(root: PathBuf, data: &Path) -> Result<Self> {
         fs::create_dir_all(root.join("Archive"))?;
         fs::create_dir_all(data)?;
-        let db = Connection::open(data.join("library.sqlite3"))?;
+        let mut db = Connection::open(data.join("library.sqlite3"))?;
         db.execute_batch(
             "PRAGMA journal_mode=WAL;
              CREATE TABLE IF NOT EXISTS counters(subject TEXT PRIMARY KEY, last_number INTEGER NOT NULL);
@@ -132,6 +134,14 @@ impl Library {
                digest TEXT NOT NULL, pending TEXT NOT NULL DEFAULT ''
              );"
         )?;
+        let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version == 0 {
+            let tx = db.transaction()?;
+            // Give captures from earlier versions a full retention period after upgrading.
+            tx.execute("UPDATE captures SET delete_at=?1", [now() + RETENTION])?;
+            tx.pragma_update(None, "user_version", 1)?;
+            tx.commit()?;
+        }
         Ok(Self { db, root })
     }
 
@@ -204,8 +214,8 @@ impl Library {
                 params![subject, n],
             )?;
             tx.execute(
-                "INSERT INTO captures(name,app,created_at,width,height,thumb,digest,pending)
-                        VALUES(?1,?2,?3,?4,?5,?6,?7,'save')",
+                "INSERT INTO captures(name,app,created_at,width,height,thumb,digest,delete_at,pending)
+                        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'save')",
                 params![
                     name,
                     app,
@@ -213,7 +223,8 @@ impl Library {
                     pixels.width(),
                     pixels.height(),
                     preview,
-                    digest
+                    digest,
+                    timestamp.saturating_add(RETENTION)
                 ],
             )?;
             let id = tx.last_insert_rowid();
@@ -265,7 +276,7 @@ impl Library {
         Ok(self
             .entries()?
             .into_iter()
-            .filter(|e| e.pending != "save")
+            .filter(|e| e.pending != "save" && !matches!(self.capture_exists(e), Ok(false)))
             .map(|e| e.item)
             .collect())
     }
@@ -282,31 +293,69 @@ impl Library {
             [id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let path = if archived {
-            self.root.join("Archive")
-        } else {
-            self.root.clone()
-        }
-        .join(name);
+        let path = self.capture_path(&name, archived);
         ensure!(path.is_file(), "파일이 원래 위치에 없습니다.");
         Ok(path)
     }
 
-    pub fn schedule(&mut self, ids: &[i64], at: Option<i64>, timestamp: i64) -> Result<()> {
+    fn capture_path(&self, name: &str, archived: bool) -> PathBuf {
+        if archived {
+            self.root.join("Archive").join(name)
+        } else {
+            self.root.join(name)
+        }
+    }
+
+    fn capture_exists(&self, entry: &Entry) -> io::Result<bool> {
+        fn file_exists(path: &Path) -> io::Result<bool> {
+            match fs::metadata(path) {
+                Ok(metadata) => Ok(metadata.is_file()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error),
+            }
+        }
+
+        let item = &entry.item;
+        let path = self.capture_path(&item.name, item.archived_at.is_some());
+        if file_exists(&path)? {
+            return Ok(true);
+        }
+        // An interrupted archive move may have published the file before updating SQLite.
+        if entry.pending == "move" {
+            return file_exists(&self.capture_path(&item.name, true));
+        }
+        Ok(false)
+    }
+
+    pub fn set_kept(&mut self, ids: &[i64], kept: bool, timestamp: i64) -> Result<()> {
         ensure!(!ids.is_empty(), "먼저 캡처를 선택하세요.");
-        ensure!(
-            at.is_none_or(|v| v > timestamp),
-            "현재보다 뒤의 시각을 선택하세요."
-        );
         let tx = self.db.transaction()?;
         for id in ids {
-            let updated = tx.execute("UPDATE captures SET delete_at=?2, pending=CASE WHEN pending='trash' THEN '' ELSE pending END WHERE id=?1", params![id,at])?;
+            let updated = tx.execute(
+                "UPDATE captures
+                 SET delete_at=CASE WHEN ?2 THEN NULL ELSE COALESCE(delete_at, ?3) END,
+                     pending=CASE WHEN ?2 AND pending='trash' THEN '' ELSE pending END
+                 WHERE id=?1 AND pending!='save'",
+                params![id, kept, timestamp.saturating_add(RETENTION)],
+            )?;
             ensure!(updated == 1, "선택한 캡처를 찾을 수 없습니다.");
         }
         Ok(tx.commit()?)
     }
 
     pub fn clean(&mut self, timestamp: i64) -> Result<Cleanup> {
+        let context = Self::trash_context();
+        self.clean_with(timestamp, |p| Ok(context.delete(p)?))
+    }
+
+    pub fn trash_selected(&mut self, ids: &[i64], timestamp: i64) -> Result<Cleanup> {
+        ensure!(!ids.is_empty(), "먼저 캡처를 선택하세요.");
+        let ids = ids.iter().copied().collect();
+        let context = Self::trash_context();
+        self.clean_entries(timestamp, Some(&ids), |p| Ok(context.delete(p)?))
+    }
+
+    fn trash_context() -> trash::TrashContext {
         let context = trash::TrashContext::new();
         #[cfg(target_os = "macos")]
         let context = {
@@ -315,21 +364,52 @@ impl Library {
             context.set_delete_method(DeleteMethod::NsFileManager);
             context
         };
-        self.clean_with(timestamp, |p| Ok(context.delete(p)?))
+        context
     }
 
     fn clean_with(
         &mut self,
         timestamp: i64,
+        trash_file: impl FnMut(&Path) -> Result<()>,
+    ) -> Result<Cleanup> {
+        // Preserve the index if the configured storage folder is unavailable.
+        if !self.root.try_exists()? {
+            return Ok(Cleanup::default());
+        }
+        self.clean_entries(timestamp, None, trash_file)
+    }
+
+    fn clean_entries(
+        &mut self,
+        timestamp: i64,
+        selected: Option<&HashSet<i64>>,
         mut trash_file: impl FnMut(&Path) -> Result<()>,
     ) -> Result<Cleanup> {
         let mut report = Cleanup::default();
         let mut recent_count = 0;
         for entry in self.entries()? {
-            if entry.item.archived_at.is_none() {
-                recent_count += 1;
+            if selected.is_some_and(|ids| entry.pending == "save" || !ids.contains(&entry.item.id))
+            {
+                continue;
             }
-            match self.clean_entry(&entry, recent_count, timestamp, &mut trash_file) {
+            let result = (|| -> Result<bool> {
+                if !self.capture_exists(&entry)? {
+                    self.db
+                        .execute("DELETE FROM captures WHERE id=?1", [entry.item.id])?;
+                    return Ok(true);
+                }
+                if entry.item.archived_at.is_none() {
+                    recent_count += 1;
+                }
+                self.clean_entry(
+                    &entry,
+                    recent_count,
+                    timestamp,
+                    selected.is_some(),
+                    &mut trash_file,
+                )
+            })();
+            match result {
                 Ok(changed) => report.changed |= changed,
                 Err(e) => report.errors.push(format!("{} · {e}", entry.item.name)),
             }
@@ -342,12 +422,13 @@ impl Library {
         e: &Entry,
         rank: usize,
         time: i64,
+        delete_now: bool,
         trash_file: &mut impl FnMut(&Path) -> Result<()>,
     ) -> Result<bool> {
         let c = &e.item;
-        let recent = self.root.join(&c.name);
-        let archive = self.root.join("Archive").join(&c.name);
-        let path = if c.archived_at.is_some() {
+        let recent = self.capture_path(&c.name, false);
+        let archive = self.capture_path(&c.name, true);
+        let mut path = if c.archived_at.is_some() {
             &archive
         } else {
             &recent
@@ -365,12 +446,14 @@ impl Library {
         }
         // Finish an interrupted move before applying another deadline to this file.
         if e.pending == "move" {
-            return self.archive(e, &recent, &archive, time);
+            self.archive(e, &recent, &archive, time)?;
+            if !delete_now {
+                return Ok(true);
+            }
+            path = &archive;
         }
-        let due = c.delete_at.is_some_and(|t| t <= time)
-            || c.archived_at
-                .is_some_and(|t| time.saturating_sub(t) >= 7 * DAY);
-        if due || e.pending == "trash" {
+        let due = c.delete_at.is_some_and(|t| t <= time);
+        if delete_now || due || e.pending == "trash" {
             if path.try_exists()? {
                 verify(path, &e.digest)?;
                 self.db
@@ -455,39 +538,124 @@ mod tests {
         let mut lib = library(&dir);
         assert!(!sweep(&mut lib, 100 + DAY - 1).changed);
         assert!(sweep(&mut lib, 100 + DAY).changed);
-        assert!(!sweep(&mut lib, 100 + 7 * DAY - 1).changed);
-        assert!(sweep(&mut lib, 100 + 7 * DAY).changed);
-        assert_eq!(lib.list().unwrap().len(), 5);
-        assert!(sweep(&mut lib, 100 + 8 * DAY).changed);
+        assert!(!sweep(&mut lib, 100 + RETENTION - 1).changed);
+        assert!(sweep(&mut lib, 100 + RETENTION).changed);
         assert!(lib.list().unwrap().is_empty());
         assert_eq!(
             fs::read(lib.root.join("설계 일정 01.png")).unwrap(),
             b"external"
         );
-        let id = save(&mut lib, 100 + 9 * DAY);
+        let id = save(&mut lib, 100 + RETENTION + DAY);
         assert!(lib.path(id).unwrap().ends_with("설계 일정 08.png"));
     }
 
     #[test]
-    fn batch_deadline_is_atomic_cancelable_and_survives_archive() {
+    fn keeping_captures_is_atomic_and_survives_archive() {
         let dir = tempdir().unwrap();
         let mut lib = library(&dir);
         let a = save(&mut lib, 0);
         let b = save(&mut lib, 0);
-        assert!(lib.schedule(&[a, -1], Some(3 * DAY), 1).is_err());
-        assert!(lib.list().unwrap().iter().all(|e| e.delete_at.is_none()));
-        assert!(lib.schedule(&[a], Some(0), 1).is_err());
-        lib.schedule(&[a, b], Some(3 * DAY), 1).unwrap();
+        assert!(lib.set_kept(&[a, -1], true, 1).is_err());
+        assert!(lib
+            .list()
+            .unwrap()
+            .iter()
+            .all(|e| e.delete_at == Some(RETENTION)));
+        lib.set_kept(&[a], true, 1).unwrap();
         sweep(&mut lib, DAY);
         drop(lib);
         let mut lib = library(&dir);
-        lib.schedule(&[a], None, DAY).unwrap();
-        assert!(!sweep(&mut lib, 3 * DAY - 1).changed);
-        assert!(sweep(&mut lib, 3 * DAY).changed);
+        assert!(!sweep(&mut lib, RETENTION - 1).changed);
+        assert!(sweep(&mut lib, RETENTION).changed);
         assert!(lib.path(a).is_ok());
         assert!(lib.path(b).is_err());
-        assert!(sweep(&mut lib, 8 * DAY).changed);
+        lib.set_kept(&[a], false, RETENTION).unwrap();
+        lib.set_kept(&[a], false, RETENTION + DAY).unwrap();
+        assert!(!sweep(&mut lib, 2 * RETENTION - 1).changed);
+        assert!(sweep(&mut lib, 2 * RETENTION).changed);
         assert!(lib.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn upgrade_gives_existing_captures_thirty_days_once() {
+        let dir = tempdir().unwrap();
+        let mut lib = library(&dir);
+        let id = save(&mut lib, 1);
+        lib.db
+            .execute("UPDATE captures SET delete_at=2", [])
+            .unwrap();
+        lib.db.pragma_update(None, "user_version", 0).unwrap();
+        drop(lib);
+        let upgraded_at = now();
+        let mut lib = library(&dir);
+        let deadline = lib.list().unwrap()[0].delete_at.unwrap();
+        assert!(deadline >= upgraded_at + RETENTION);
+        assert!(deadline <= now() + RETENTION);
+        lib.set_kept(&[id], true, now()).unwrap();
+        drop(lib);
+        assert!(library(&dir).list().unwrap()[0].delete_at.is_none());
+    }
+
+    #[test]
+    fn external_deletions_disappear_from_history_and_are_pruned() {
+        let dir = tempdir().unwrap();
+        let mut lib = library(&dir);
+        let archived = save(&mut lib, 0);
+        lib.set_kept(&[archived], true, 1).unwrap();
+        assert!(sweep(&mut lib, DAY).changed);
+        let recent = save(&mut lib, DAY + 1);
+        let retained = save(&mut lib, DAY + 2);
+        for id in [recent, archived] {
+            fs::remove_file(lib.path(id).unwrap()).unwrap();
+        }
+
+        let listed = lib.list().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, retained);
+        let result = lib
+            .clean_with(DAY + 3, |_| {
+                panic!("externally deleted files need no trash operation")
+            })
+            .unwrap();
+        assert!(result.changed);
+        assert!(result.errors.is_empty());
+        assert!(lib.thumbnail(recent).is_err());
+        assert!(lib.thumbnail(archived).is_err());
+        assert!(lib.path(retained).is_ok());
+        assert!(!sweep(&mut lib, DAY + 3).changed);
+    }
+
+    #[test]
+    fn immediate_deletion_only_trashes_selected_captures() {
+        let dir = tempdir().unwrap();
+        let mut lib = library(&dir);
+        let unrelated = save(&mut lib, 0);
+        let moving = save(&mut lib, 1);
+        let recent = save(&mut lib, DAY);
+        lib.db
+            .execute("UPDATE captures SET pending='move' WHERE id=?1", [moving])
+            .unwrap();
+        let recent_path = lib.path(recent).unwrap();
+        let moving_path = lib.path(moving).unwrap();
+        let archive_path = lib
+            .root
+            .join("Archive")
+            .join(moving_path.file_name().unwrap());
+        let selected = HashSet::from([moving, recent]);
+        let mut trashed = Vec::new();
+        let report = lib
+            .clean_entries(RETENTION, Some(&selected), |p| {
+                trashed.push(p.to_path_buf());
+                Ok(fs::remove_file(p)?)
+            })
+            .unwrap();
+        assert!(report.changed);
+        assert!(report.errors.is_empty());
+        assert_eq!(trashed, [recent_path, archive_path]);
+        assert!(!moving_path.exists());
+        assert_eq!(lib.list().unwrap()[0].id, unrelated);
+        assert_eq!(lib.list().unwrap().len(), 1);
+        assert!(lib.path(unrelated).is_ok());
     }
 
     #[test]
@@ -503,16 +671,20 @@ mod tests {
         assert_eq!(lib.path(id).unwrap(), recent);
         fs::remove_file(&archive).unwrap();
         assert!(sweep(&mut lib, 11 + DAY).changed);
-        lib.schedule(&[id], Some(3 * DAY), 2 * DAY).unwrap();
         let result = lib
-            .clean_with(3 * DAY, |_| anyhow::bail!("locked"))
+            .clean_with(10 + RETENTION, |_| anyhow::bail!("locked"))
             .unwrap();
         assert!(!result.errors.is_empty());
         assert!(lib.path(id).is_ok());
-        lib.schedule(&[id], None, 3 * DAY).unwrap();
-        assert!(!sweep(&mut lib, 3 * DAY + 1).changed);
+        lib.set_kept(&[id], true, 10 + RETENTION).unwrap();
+        assert!(!sweep(&mut lib, 11 + RETENTION).changed);
         fs::write(&archive, b"replacement").unwrap();
-        assert!(!sweep(&mut lib, 10 * DAY).errors.is_empty());
+        let selected = HashSet::from([id]);
+        assert!(!lib
+            .clean_entries(11 + RETENTION, Some(&selected), |_| Ok(()))
+            .unwrap()
+            .errors
+            .is_empty());
         assert_eq!(fs::read(&archive).unwrap(), b"replacement");
     }
 
@@ -531,8 +703,10 @@ mod tests {
             .execute("UPDATE captures SET pending='move' WHERE id=?1", [id])
             .unwrap();
         fs::hard_link(&recent, &archive).unwrap();
+        fs::remove_file(&recent).unwrap();
         drop(lib);
         let mut lib = library(&dir);
+        assert_eq!(lib.list().unwrap()[0].id, id);
         assert!(sweep(&mut lib, 15).changed);
         assert_eq!(lib.path(id).unwrap(), archive);
         assert!(!recent.exists());

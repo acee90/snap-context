@@ -12,7 +12,8 @@
     toolsVisible = $state(true),
     hint = $state('');
   let background = $state<HTMLImageElement>(),
-    generation = 0;
+    generation = 0,
+    closedToken = 0;
   const buttons = {
     region: { label: '사각형', icon: Scan },
     window: { label: '창', icon: AppWindow },
@@ -73,50 +74,57 @@
     frame = null;
     reset();
   }
-  async function load() {
+  async function load(readyToken?: number) {
+    if (readyToken !== undefined && readyToken <= closedToken) return;
     const request = ++generation;
-    let nextUrl = '';
+    let token = readyToken;
     try {
       const info = await invoke<Frame | null>('capture_info');
-      if (!info || request !== generation) return;
+      if (!info || info.token <= closedToken || request !== generation) return;
+      token = info.token;
       const bytes = await invoke<ArrayBuffer>('capture_preview', { token: info.token });
-      if (request !== generation) return;
-      nextUrl = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
+      if (info.token <= closedToken || request !== generation) return;
       const previous = preview;
       reset();
       frame = info;
       mode = info.mode;
-      preview = nextUrl;
+      preview = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
       if (previous) URL.revokeObjectURL(previous);
       await tick();
       if (!background || request !== generation) return;
       await background.decode();
       if (request === generation) await invoke('reveal_capture', { token: info.token });
     } catch (e) {
-      if (request === generation) {
-        await invoke('capture_failed', { message: String(e) });
+      if (request === generation && token !== undefined && token > closedToken) {
+        await invoke('capture_failed', { token, message: String(e) });
       }
     }
   }
   onMount(() => {
     const subs = [
-      listen('capture-ready', () => {
-        void load();
+      listen<number>('capture-ready', ({ payload }) => {
+        void load(payload);
       }),
-      listen('capture-closed', release),
+      listen<number>('capture-closed', ({ payload }) => {
+        closedToken = Math.max(closedToken, payload);
+        if (frame && frame.token <= closedToken) release();
+      }),
+      listen<[number, Mode]>('capture-mode', ({ payload: [token, value] }) => {
+        if (frame?.token !== token) return;
+        mode = value;
+        start = null;
+        path = [];
+        hint = '';
+      }),
     ];
-    void Promise.all(subs).then(load);
+    void Promise.all(subs).then(() => load());
     return () => {
       release();
       for (const sub of subs) void sub.then((off) => off());
     };
   });
   function setMode(value: Mode) {
-    if (busy) return;
-    mode = value;
-    start = null;
-    path = [];
-    hint = '';
+    if (frame && !busy) void invoke('set_capture_mode', { token: frame.token, mode: value });
   }
   const clamp = (v: number) => Math.max(0, Math.min(1, v));
   function point(e: PointerEvent): Point {
@@ -124,15 +132,16 @@
   }
   async function finish(selection: object) {
     if (!frame || busy) return;
+    const { token } = frame;
     busy = true;
     try {
-      await invoke('finish_capture', { token: frame.token, selection });
+      await invoke('finish_capture', { token, selection });
     } catch (e) {
-      await invoke('capture_failed', { message: String(e) });
+      await invoke('capture_failed', { token, message: String(e) });
     }
   }
   async function cancel() {
-    if (!busy) await invoke('cancel_capture');
+    if (frame && !busy) await invoke('cancel_capture', { token: frame.token });
   }
   function down(e: PointerEvent) {
     if (!frame || busy || e.button !== 0) return;
@@ -250,7 +259,7 @@
                 />{/if}
             </mask></defs
           >
-          <rect width="1000" height="1000" mask="url(#cut)" fill="rgba(12,21,20,.36)" />
+          <rect class="selection-shade" width="1000" height="1000" mask="url(#cut)" />
           {#if rect}<rect
               x={rect.x * 1000}
               y={rect.y * 1000}
@@ -280,26 +289,30 @@
     </div>
     {#if toolsVisible && !start}
       <div class="capture-tools">
-        <div class="modebar" aria-label="캡처 모드">
+        <div class="modebar" role="group" aria-label="캡처 모드">
           {#each order as m}
             {@const Icon = buttons[m].icon}
             <button
               class:current={mode === m}
               aria-pressed={mode === m}
+              aria-label={buttons[m].label}
               title={buttons[m].label + ' (' + keys[m] + ')'}
               onclick={() => setMode(m)}
             >
-              <Icon size={17} /><span>{buttons[m].label}</span><kbd>{keys[m]}</kbd>
+              <Icon size={16} /><span>{buttons[m].label}</span><kbd>{keys[m]}</kbd>
             </button>
           {/each}
-          <i></i><button
+          <i aria-hidden="true"></i><button
             class="bar-close"
             aria-label="캡처 취소"
             title="취소 (Esc)"
-            onclick={cancel}><X size={17} /></button
+            onclick={cancel}><X size={16} /></button
           >
         </div>
-        <div class="capture-hint">{message}<span>H 도구 숨기기 · Esc 취소</span></div>
+        <div class="capture-hint">
+          <span class="capture-hint-message">{message}</span>
+          <span class="capture-hint-shortcuts">H 도구 숨기기 · Esc 취소</span>
+        </div>
       </div>
     {/if}
   </div>

@@ -1,15 +1,32 @@
-use crate::{window, Desktop};
+use crate::{dismiss_toast, Desktop};
 use anyhow::{ensure, Result};
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, WebviewWindow};
 
-pub fn start(app: &AppHandle, ids: &[i64]) -> Result<()> {
+pub struct ActiveDrag {
+    #[cfg(target_os = "linux")]
+    files: Vec<PathBuf>,
+    pub toast_id: Option<i64>,
+}
+
+pub fn start(source: &WebviewWindow, ids: &[i64]) -> Result<()> {
     ensure!(!ids.is_empty(), "캡처를 먼저 선택하세요.");
+    let app = source.app_handle();
     let state = app.state::<Desktop>();
     let mut active = state.dragging.lock();
-    if !active.is_empty() {
+    if active.is_some() {
         return Ok(());
     }
+    let toast_id = if source.label() == "toast" {
+        ensure!(
+            state.toast.lock().as_ref().is_some_and(|t| ids == [t.id]),
+            "캡처 미리보기가 닫혔어요."
+        );
+        Some(ids[0])
+    } else {
+        ensure!(source.label() == "main", "캡처 파일을 끌 수 없는 창입니다.");
+        None
+    };
     let (files, icon) = {
         let lib = state.library.lock();
         (
@@ -19,52 +36,66 @@ pub fn start(app: &AppHandle, ids: &[i64]) -> Result<()> {
             lib.thumbnail(ids[0])?,
         )
     };
-    *active = files.clone();
+    *active = Some(ActiveDrag {
+        #[cfg(target_os = "linux")]
+        files: files.clone(),
+        toast_id,
+    });
     drop(active);
-    let result = native_drag(app, files, icon);
+    let result = native_drag(source, files, icon);
     if result.is_err() {
-        state.dragging.lock().clear();
+        finish(app);
     }
     result
 }
 
+fn finish(app: &AppHandle) {
+    let active = app.state::<Desktop>().dragging.lock().take();
+    if let Some(id) = active.and_then(|drag| drag.toast_id) {
+        let _ = dismiss_toast(app, Some(id));
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
-fn native_drag(app: &AppHandle, files: Vec<PathBuf>, icon: Vec<u8>) -> Result<()> {
-    let finished = app.clone();
+fn native_drag(source: &WebviewWindow, files: Vec<PathBuf>, icon: Vec<u8>) -> Result<()> {
+    let app = source.app_handle().clone();
     drag::start_drag(
-        &window(app, "main")?,
+        source,
         drag::DragItem::Files(files),
         drag::Image::Raw(icon),
-        move |_, _| finished.state::<Desktop>().dragging.lock().clear(),
+        move |_, _| finish(&app),
         Default::default(),
     )?;
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
-pub fn connect_gtk(app: &AppHandle) -> Result<()> {
+pub fn connect_gtk(source: &WebviewWindow) -> Result<()> {
     use gtk::prelude::*;
-    let widget = window(app, "main")?.gtk_window()?;
-    let source = app.clone();
-    widget.connect_drag_data_get(move |_, _, data, _, _| {
-        let state = source.state::<Desktop>();
-        let paths = state.dragging.lock();
-        let uris: Vec<_> = paths
-            .iter()
-            .map(|p| gtk::gio::File::for_path(p).uri())
-            .collect();
-        data.set_uris(&uris.iter().map(|s| s.as_str()).collect::<Vec<_>>());
-    });
+    let widget = source.gtk_window()?;
+    let app = source.app_handle().clone();
     let finished = app.clone();
-    widget.connect_drag_end(move |_, _| finished.state::<Desktop>().dragging.lock().clear());
+    widget.connect_drag_data_get(move |_, _, data, _, _| {
+        let state = app.state::<Desktop>();
+        let active = state.dragging.lock();
+        if let Some(drag) = active.as_ref() {
+            let uris: Vec<_> = drag
+                .files
+                .iter()
+                .map(|p| gtk::gio::File::for_path(p).uri())
+                .collect();
+            data.set_uris(&uris.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+        }
+    });
+    widget.connect_drag_end(move |_, _| finish(&finished));
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
-fn native_drag(app: &AppHandle, _files: Vec<PathBuf>, icon: Vec<u8>) -> Result<()> {
+fn native_drag(source: &WebviewWindow, _files: Vec<PathBuf>, icon: Vec<u8>) -> Result<()> {
     use anyhow::Context;
     use gtk::{gdk, gdk_pixbuf::PixbufLoader, prelude::*, TargetEntry, TargetFlags, TargetList};
-    let widget = window(app, "main")?.gtk_window()?;
+    let widget = source.gtk_window()?;
     let targets = TargetList::new(&[TargetEntry::new("text/uri-list", TargetFlags::empty(), 0)]);
     let context = widget
         .drag_begin_with_coordinates(&targets, gdk::DragAction::COPY, 1, None, -1, -1)

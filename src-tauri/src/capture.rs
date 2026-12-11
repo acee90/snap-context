@@ -1,7 +1,7 @@
-use anyhow::{bail, ensure, Context, Result};
-use image::{imageops, DynamicImage, RgbaImage};
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use image::{imageops, RgbaImage};
 use serde::{Deserialize, Serialize};
-use std::io::Cursor;
+use std::{thread, time::Duration};
 use tauri::AppHandle;
 use xcap::{Monitor, Window};
 
@@ -82,8 +82,6 @@ pub struct Target {
 
 #[derive(Clone, Serialize)]
 pub struct FrameInfo {
-    pub token: u64,
-    pub mode: String,
     pub mac: bool,
     windows: Vec<Target>,
     width: u32,
@@ -134,6 +132,21 @@ pub fn pointer_monitor(app: &AppHandle) -> Result<tauri::Monitor> {
     app.monitor_from_point(point.x / scale, point.y / scale)?
         .or(app.primary_monitor()?)
         .context("화면을 찾을 수 없습니다.")
+}
+
+pub fn wait_for_desktop() {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "dwmapi")]
+        extern "system" {
+            fn DwmFlush() -> i32;
+        }
+        // Wait for the compositor after the window thread has processed the hide requests.
+        if unsafe { DwmFlush() } >= 0 {
+            return;
+        }
+    }
+    thread::sleep(Duration::from_millis(170));
 }
 
 #[cfg(target_os = "macos")]
@@ -193,9 +206,28 @@ fn target(window: &Window, desktop: Rect) -> Option<Target> {
 }
 
 impl Frame {
-    pub fn grab(monitor: tauri::Monitor, token: u64, mode: String) -> Result<Self> {
+    pub fn grab_all(monitors: Vec<tauri::Monitor>) -> Result<Vec<Self>> {
         #[cfg(target_os = "macos")]
         check_permission()?;
+        let windows = Window::all().unwrap_or_default();
+        thread::scope(|scope| {
+            let mut previews = Vec::with_capacity(monitors.len());
+            for monitor in monitors {
+                let frame = Self::grab(monitor, &windows)?;
+                previews.push(scope.spawn(move || frame.with_preview()));
+            }
+            previews
+                .into_iter()
+                .map(|preview| {
+                    preview
+                        .join()
+                        .map_err(|_| anyhow!("캡처 미리보기를 만들 수 없습니다."))?
+                })
+                .collect()
+        })
+    }
+
+    fn grab(monitor: tauri::Monitor, windows: &[Window]) -> Result<Self> {
         let scale = if cfg!(target_os = "macos") {
             monitor.scale_factor()
         } else {
@@ -210,11 +242,7 @@ impl Frame {
             w: source.width()? as f64,
             h: source.height()? as f64,
         };
-        let windows = Window::all()
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|w| target(w, desktop))
-            .collect();
+        let windows = windows.iter().filter_map(|w| target(w, desktop)).collect();
         #[cfg(target_os = "macos")]
         let pixels = mac_image(format!(
             "-R{},{},{},{}",
@@ -226,17 +254,7 @@ impl Frame {
             .context("화면을 읽을 수 없습니다. 화면 캡처 권한을 확인하세요.")?;
         let (width, height) = pixels.dimensions();
         ensure!(width > 0 && height > 0, "빈 화면이 반환되었습니다.");
-        let preview = if width > 2400 || height > 1600 {
-            imageops::thumbnail(&pixels, 2400, 1600)
-        } else {
-            pixels.clone()
-        };
-        let mut jpeg = Cursor::new(Vec::new());
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 86)
-            .encode_image(&DynamicImage::ImageRgba8(preview).into_rgb8())?;
         let info = FrameInfo {
-            token,
-            mode,
             mac: cfg!(target_os = "macos"),
             windows,
             width,
@@ -246,8 +264,16 @@ impl Frame {
             pixels,
             monitor,
             info,
-            preview: jpeg.into_inner(),
+            preview: Vec::new(),
         })
+    }
+
+    fn with_preview(mut self) -> Result<Self> {
+        let resized = (self.info.width > 2400 || self.info.height > 1600)
+            .then(|| imageops::thumbnail(&self.pixels, 2400, 1600));
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut self.preview, 86)
+            .encode_image(resized.as_ref().unwrap_or(&self.pixels))?;
+        Ok(self)
     }
 
     fn take_window(&self, id: u32) -> Result<Shot> {

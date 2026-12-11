@@ -4,6 +4,36 @@
 
   let shot = $state<Toast | null>(null);
   let preview = $state('');
+  let dragError = $state('');
+  let gesture: { pointer: number; x: number; y: number; id: number } | null = null;
+  let didDrag = false;
+
+  function startGesture(e: PointerEvent) {
+    if (!shot || e.button !== 0 || !e.isPrimary) return;
+    didDrag = false;
+    dragError = '';
+    gesture = { pointer: e.pointerId, x: e.clientX, y: e.clientY, id: shot.id };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  }
+  function moveGesture(e: PointerEvent) {
+    if (!gesture || gesture.pointer !== e.pointerId || !(e.buttons & 1)) return;
+    const { id, x, y } = gesture;
+    if (shot?.id !== id || Math.hypot(e.clientX - x, e.clientY - y) < 5) return;
+    gesture = null;
+    didDrag = true;
+    void invoke('drag_files', { ids: [id] }).catch((error) => {
+      if (shot?.id === id) dragError = String(error);
+    });
+  }
+  function endGesture(e: PointerEvent) {
+    if (gesture?.pointer === e.pointerId) gesture = null;
+  }
+  function openHistory(e: MouseEvent) {
+    if (shot && (!didDrag || e.detail === 0)) {
+      void invoke('open_history', { captureId: shot.id });
+    }
+    didDrag = false;
+  }
 
   onMount(() => {
     let newest = 0;
@@ -32,6 +62,7 @@
       currentUrl = url;
       preview = url;
       shot = info;
+      dragError = '';
       await tick();
       await invoke('present_toast', { id: info.id });
     }
@@ -50,13 +81,23 @@
   <button
     class="saved-toast"
     aria-label={shot.name + ' 저장됨. 최근 캡처 열기'}
-    onclick={() => invoke('open_history')}
+    title={dragError || '클릭해 최근 캡처 열기 · 끌어 첨부'}
+    onpointerdown={startGesture}
+    onpointermove={moveGesture}
+    onpointerup={endGesture}
+    onpointercancel={endGesture}
+    onlostpointercapture={endGesture}
+    onclick={openHistory}
   >
     {#if preview}
       <img src={preview} alt="" draggable="false" />
-      <span class="toast-caption">{shot.name}</span>
     {:else}
       <span class="toast-fallback">캡처 저장됨</span>
+    {/if}
+    {#if dragError}
+      <span class="toast-caption toast-error" role="status">파일을 끌어 놓을 수 없어요.</span>
+    {:else if preview}
+      <span class="toast-caption">{shot.name}</span>
     {/if}
   </button>
 {/if}
