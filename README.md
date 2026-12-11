@@ -1,65 +1,64 @@
 # SnapContext
 
-Windows와 macOS에서 화면을 연속으로 찍고, 필요한 PNG를 골라 첨부하는 로컬 캡처 앱입니다. Rust와 Tauri 2가 캡처·클립보드·파일 드래그를 처리하고, Svelte 5와 TypeScript가 인터페이스를 표시합니다.
+**화면을 찍고, 필요한 캡처를 골라 바로 첨부하세요.**
+
+SnapContext는 여러 장의 스크린샷을 찍어 채팅이나 메일에 첨부하는 일을 줄여 주는 데스크톱 앱입니다. 캡처하면 PNG가 저장되고 이미지가 클립보드에 복사됩니다. 이전에 찍은 화면은 최근 캡처에서 다시 찾아 쓸 수 있습니다.
+
+## 다운로드
+
+| 운영체제 | 최신 버전 | 설치 및 실행 |
+| --- | --- | --- |
+| Windows x64 | [설치 프로그램 (.exe)](https://github.com/acee90/snap-context/releases/latest/download/SnapContext-windows-x64-setup.exe) | 다운로드한 설치 프로그램을 실행합니다. |
+| Linux x64 | [AppImage](https://github.com/acee90/snap-context/releases/latest/download/SnapContext-linux-x64.AppImage) | `chmod +x SnapContext-linux-x64.AppImage`로 실행 권한을 부여한 뒤 엽니다. Ubuntu 24.04에서 빌드합니다. 전역 단축키는 X11 세션에서 사용할 수 있습니다. |
+| macOS 12.3+ · Apple Silicon | [디스크 이미지 (.dmg)](https://github.com/acee90/snap-context/releases/latest/download/SnapContext-macos-arm64.dmg) | DMG를 열고 앱을 응용 프로그램 폴더로 옮깁니다. 처음 캡처할 때 시스템 설정에서 화면 기록을 허용합니다. |
+
+Windows 설치 프로그램은 배포용 인증서 서명 없이 제공되며, macOS 앱에는 임시 서명이 적용되어 있습니다. macOS 첫 실행 시 Gatekeeper에서 열기 확인이 필요할 수 있습니다. [전체 릴리스 및 변경 사항](https://github.com/acee90/snap-context/releases)
 
 ## 캡처하고 첨부하기
 
-| 동작 | Windows | macOS |
+![SnapContext의 최근 캡처 창에서 두 장을 선택한 모습](docs/history.png)
+
+1. **캡처 시작**에서 원하는 모니터를 클릭하거나 영역을 드래그합니다. 창을 찍으려면 창 모드에서 원하는 창을 클릭합니다. `Esc`로 취소할 수 있습니다.
+2. 캡처 직후에는 `Ctrl+V` 또는 `⌘+V`로 이미지를 붙여넣을 수 있습니다. 방금 찍은 PNG를 파일로 첨부하려면 오른쪽 아래에 나타나는 썸네일을 첨부 영역으로 끌어 놓으세요.
+3. **최근 캡처**에서는 파일명·앱·날짜로 검색할 수 있습니다. 썸네일을 클릭하면 다시 복사하고, 여러 장을 체크한 뒤 선택한 썸네일을 끌면 PNG를 한 번에 첨부할 수 있습니다. `Space`로 미리보기를 열고, 더블클릭으로 기본 이미지 앱에서 엽니다.
+
+| 동작 | Windows · Linux | macOS |
 | --- | --- | --- |
-| 캡처 시작 | Ctrl + Shift + 7 | ⌘ + Shift + 7 |
-| 모드 변경 | 1 사각형 · 2 창 · 3 전체 화면 · 4 자유형 | 3 전체 화면 · 4 영역 · 영역에서 Space를 누르면 창 선택 |
-| 최근 캡처 열기 | Ctrl + Shift + 8 또는 알림 영역 메뉴 | ⌘ + Shift + 8 또는 메뉴 막대 메뉴 |
+| 캡처 시작 | `Ctrl+Shift+7` | `⌘+Shift+7` |
+| 최근 캡처 열기 | `Ctrl+Shift+8` | `⌘+Shift+8` |
+| 캡처 모드 | `1` 사각형 · `2` 창 · `3` 전체 화면 · `4` 자유형 | `3` 전체 화면 · `4` 영역 · 영역에서 `Space`로 창 선택 |
 
-1. 캡처를 시작한 뒤 원하는 모니터에서 영역을 드래그하거나 창을 클릭합니다. 전체 화면 모드에서는 찍을 모니터를 클릭하거나 활성 캡처 화면에서 Enter를 누릅니다. Esc로 취소할 수 있습니다.
-2. 캡처가 끝나면 PNG가 저장되고 이미지가 클립보드에 복사됩니다. 약 5초 동안 표시되는 작은 썸네일을 클릭하면 방금 찍은 캡처가 선택된 상태로 최근 캡처가 열립니다. 썸네일을 파일 첨부를 지원하는 채팅방이나 업로드 영역에 끌어 놓으면 방금 찍은 PNG를 바로 첨부할 수 있습니다. 다음 캡처는 마지막 모드에서 시작합니다.
-3. **최근 캡처**에서 썸네일 하나를 클릭하면 다시 복사하고, 더블클릭하면 기본 이미지 앱에서 엽니다. 캡처에 포커스를 두고 `Space`를 누르면 앱 안에서 미리보기가 열립니다. 바깥을 클릭하거나 `Esc`를 눌러 닫을 수 있습니다. 여러 장은 체크한 뒤 체크한 썸네일 하나를 채팅방이나 메일·Drive의 파일 업로드 영역으로 끌어 놓습니다. 전송은 대상 앱에서 완료합니다.
-4. 캡처는 30일 뒤 자동으로 휴지통에 갑니다. 오래 남기려면 캡처를 선택하고 **보관**을 누릅니다. 바로 휴지통으로 보내려면 하단이나 우클릭 메뉴의 **삭제**, 또는 선택 후 `Delete` 키를 사용합니다.
+최근 캡처 창 오른쪽 위의 설정에서 전역 단축키를 바꿀 수 있습니다. [캡처 도구 막대](docs/capture.png) · [캡처 직후 썸네일](docs/saved.png)
 
-오른쪽 위 설정에서 두 전역 단축키를 바꿀 수 있습니다. 히스토리 창의 닫기 버튼은 창을 접고, 알림 영역이나 메뉴 막대의 **SnapContext 종료**는 앱을 종료합니다.
+## 캡처는 내 컴퓨터에 저장됩니다
 
-## 인터페이스
+- 그림 폴더의 `SnapContext/`에 `창 제목 01.png`처럼 저장합니다. 파일명에는 캡처 영역에서 가장 넓게 보이는 창의 제목을 사용합니다.
+- 지난 24시간에 찍은 최근 5장은 `SnapContext/`에 두고, 나머지는 `Archive/`로 옮깁니다. 두 폴더의 캡처 모두 최근 캡처에서 찾을 수 있습니다.
+- 30일이 지난 캡처는 휴지통으로 이동합니다. 계속 쓰고 싶은 이미지는 **보관**을 눌러 남길 수 있습니다. 보관을 해제하면 그날부터 30일을 다시 셉니다.
 
-| 화면 | 구성 |
-| --- | --- |
-| 캡처 도구 막대 | 연결된 모니터의 화면을 각각 고정하고 선택 영역이나 창의 경계를 표시합니다. 버튼마다 모드 키가 보이며 H로 도구를 잠시 숨길 수 있습니다. |
-| 캡처 직후 미리보기 | 촬영한 모니터 오른쪽 아래에 이미지 비율에 맞춘 썸네일이 약 5초간 뜹니다. 마우스를 올리면 파일명이 보이고 클릭하면 최근 캡처에서 해당 캡처가 선택됩니다. [실제 화면](docs/saved.png) |
-| 최근 캡처 | 앱을 처음 실행하면 주 모니터 오른쪽 아래에 열립니다. 날짜별로 정렬된 썸네일, 파일명, 앱, 촬영 시각을 확인합니다. 검색은 파일명·앱·날짜를 지원합니다. 체크하면 하단에 선택 개수와 작업 버튼이 나타납니다. |
-| 단축키 설정 | 바꿀 항목을 누르고 새 키 조합을 입력합니다. 등록이 충돌하면 같은 화면에서 다른 조합을 지정할 수 있습니다. |
+<details>
+<summary>개발 및 릴리스</summary>
 
-아래는 테스트용 문서 창을 실제로 촬영한 히스토리입니다. [캡처 도구 막대 화면](docs/capture.png)
+Node.js 22.12 이상, 최신 안정 버전 Rust와 운영체제별 개발 도구가 필요합니다. [Tauri 개발 환경 준비](https://v2.tauri.app/start/prerequisites/)
 
-![최근 캡처 두 장을 선택한 SnapContext 창](docs/history.png)
+Ubuntu에서는 Tauri 기본 의존성과 화면 캡처용 개발 패키지를 설치합니다.
 
-## 로컬 보관
-
-- 그림 폴더의 `SnapContext/`에 `주제 01.png`처럼 저장합니다. 선택한 영역에서 보이는 면적이 가장 넓은 창의 제목을 사용합니다. 제목이 비면 앱 이름을 사용하며, 주제별 순번은 재실행 후에도 이어집니다.
-- 최상위 폴더에는 지난 24시간에 찍은 최근 5장까지 둡니다. 나머지는 `Archive/`로 옮기며 같은 히스토리에서 선택·첨부할 수 있습니다.
-- 탐색기에서 원본 PNG를 지우면 다음 목록 새로고침이나 자동 정리 때 최근 캡처에서도 사라집니다.
-- 촬영 후 30일이 지나면 앱이 관리하는 원본을 OS 휴지통으로 보냅니다. 보관을 해제한 캡처에는 해제 시점부터 30일을 적용합니다. 이전 버전의 캡처는 업데이트 시점부터 30일을 적용합니다. 실행 중에는 15초 간격으로, 캡처 직후와 재실행 시에도 정리합니다.
-- 오래 보관할 이미지는 다른 폴더로 복사합니다. 캡처 폴더의 동명 파일은 건너뛰며, 정리하기 전에 내용이 원본과 일치하는지 확인합니다. 썸네일·검색 정보·단축키는 앱의 로컬 SQLite 데이터베이스에 저장합니다.
-
-## 개발 실행
-
-최근 안정 버전 Rust와 Node.js 22.12 이상이 필요합니다. Windows는 Visual Studio C++ 빌드 도구와 WebView2 런타임, macOS는 Xcode Command Line Tools를 사용합니다. macOS에서 처음 캡처할 때 시스템 설정의 화면 기록 권한을 허용합니다. [Tauri 플랫폼별 준비 사항](https://v2.tauri.app/start/prerequisites/)
+```sh
+sudo apt-get install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+  libclang-dev libxcb1-dev libxrandr-dev libdbus-1-dev libwayland-dev \
+  libegl-dev libgbm-dev libpipewire-0.3-dev libspa-0.2-dev
+pkg-config --modversion libpipewire-0.3 libspa-0.2 gbm
+```
 
 ```sh
 npm ci
 npm run tauri dev
-```
-
-프로덕션 앱과 설치 패키지는 해당 운영체제에서 다음 명령으로 생성합니다.
-
-```sh
-npm run tauri build
-```
-
-프런트엔드 타입 검사·번들 생성과 저장소·캡처 영역 로직의 회귀 테스트를 실행할 수 있습니다.
-
-```sh
 npm run build
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
 
-제품 배경과 플랫폼별 사용성 검증 항목은 [기획서](snapcontext-project-spec.md)에 있습니다.
+`main`에 반영된 Conventional Commits를 바탕으로 release-please가 버전과 변경 기록을 갱신하는 PR을 엽니다. 이 PR을 병합하면 GitHub Actions가 태그에서 운영체제별 설치 파일을 빌드하고, 세 파일이 모두 준비되면 릴리스를 공개합니다. 실패한 초안은 [릴리스 워크플로](https://github.com/acee90/snap-context/actions/workflows/release.yml)에 `release_tag`를 지정해 다시 빌드할 수 있습니다.
 
-Linux 테스트 데스크톱에서 네 가지 캡처 모드, 단축키 재지정, 이미지 복사, 예약 취소와 재시작 후 휴지통 이동을 확인했습니다. 다중 드롭은 별도 데스크톱 앱과 Chromium의 실제 파일 첨부 입력창에서 두 PNG의 이름과 내용을 확인했습니다. Windows와 macOS 실기기의 권한 안내, 혼합 배율 모니터, 카카오톡·Drive·메일 호환성은 기기별 검증 항목입니다.
+[제품 기획서](snapcontext-project-spec.md)
+
+</details>
