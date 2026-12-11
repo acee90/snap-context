@@ -1,40 +1,80 @@
-# SnapContext
+<p align="center">
+  <img src="src-tauri/icons/128x128.png" width="72" height="72" alt="">
+</p>
+<h1 align="center">SnapContext</h1>
+<p align="center"><strong>화면을 찍고, 필요한 순간에 바로 붙여넣으세요.</strong></p>
+<p align="center">
+  캡처하면 그림 파일이 저장되고 곧바로 붙여넣을 수 있습니다.<br>
+  여러 장을 찍었다면 최근 캡처에서 필요한 것만 골라 메일이나 채팅에 첨부하세요.
+</p>
+<p align="center">
+  <a href="#windows">Windows 설치</a> ·
+  <a href="#macos">macOS 설치</a> ·
+  <a href="#linux">Linux 설치</a> ·
+  <a href="#첫-캡처-해보기">첫 캡처 해보기</a>
+</p>
 
-**화면을 찍고, 필요한 캡처를 골라 바로 첨부하세요.**
+## 설치하기
 
-SnapContext는 여러 장의 스크린샷을 찍어 채팅이나 메일에 첨부하는 일을 줄여 주는 데스크톱 앱입니다. 캡처하면 PNG가 저장되고 이미지가 클립보드에 복사됩니다. 이전에 찍은 화면은 최근 캡처에서 다시 찾아 쓸 수 있습니다.
+사용 중인 컴퓨터에 맞는 안내를 따라 하세요.
 
-## 다운로드
+### Windows
 
-| 운영체제 | 최신 버전 | 설치 및 실행 |
-| --- | --- | --- |
-| Windows x64 | [설치 프로그램 (.exe)](https://github.com/acee90/snap-context/releases/latest/download/SnapContext-windows-x64-setup.exe) | 다운로드한 설치 프로그램을 실행합니다. |
-| Linux x64 | [AppImage](https://github.com/acee90/snap-context/releases/latest/download/SnapContext-linux-x64.AppImage) | `chmod +x SnapContext-linux-x64.AppImage`로 실행 권한을 부여한 뒤 엽니다. Ubuntu 24.04에서 빌드합니다. 전역 단축키는 X11 세션에서 사용할 수 있습니다. |
-| macOS 12.3+ · Apple Silicon | [디스크 이미지 (.dmg)](https://github.com/acee90/snap-context/releases/latest/download/SnapContext-macos-arm64.dmg) | DMG를 열고 앱을 응용 프로그램 폴더로 옮깁니다. 처음 캡처할 때 시스템 설정에서 화면 기록을 허용합니다. |
+**[Windows 설치 파일 다운로드 (.exe)](https://github.com/acee90/snap-context/releases/latest/download/SnapContext-windows-x64-setup.exe)** · 64비트(x64) PC용
 
-Windows 설치 프로그램은 배포용 인증서 서명 없이 제공되며, macOS 앱에는 임시 서명이 적용되어 있습니다. macOS 첫 실행 시 Gatekeeper에서 열기 확인이 필요할 수 있습니다. [전체 릴리스 및 변경 사항](https://github.com/acee90/snap-context/releases)
+1. **다운로드** 폴더에서 `SnapContext-windows-x64-setup.exe`를 두 번 클릭합니다.
+2. 설치 화면을 따라 설치를 마칩니다. **시작 메뉴**에서 `SnapContext`를 검색해 엽니다.
 
-## 캡처하고 첨부하기
+설치 파일은 미서명 상태입니다. **Windows의 PC 보호** 화면이 나오면, 위 다운로드 링크로 받은 파일인지 확인한 뒤 **추가 정보 → 실행**을 선택할 수 있습니다.
 
-![SnapContext의 최근 캡처 창에서 두 장을 선택한 모습](docs/history.png)
+### macOS
 
-1. **캡처 단축키**를 누르고 찍을 모니터에서 영역을 드래그합니다. 창 모드와 전체 화면 모드에서는 찍을 창이나 모니터를 클릭합니다. `Esc`로 취소할 수 있습니다.
-2. 캡처 직후에는 `Ctrl+V` 또는 `⌘+V`로 이미지를 붙여넣을 수 있습니다. 방금 찍은 PNG를 파일로 첨부하려면 오른쪽 아래에 나타나는 썸네일을 첨부 영역으로 끌어 놓으세요.
-3. **최근 캡처**에서는 파일명·앱·날짜로 검색할 수 있습니다. 썸네일을 클릭하면 다시 복사하고, 여러 장을 체크한 뒤 선택한 썸네일을 끌면 PNG를 한 번에 첨부할 수 있습니다. `Space`로 미리보기를 열고, 더블클릭으로 기본 이미지 앱에서 엽니다.
+**[Mac 설치 파일 다운로드 (.dmg)](https://github.com/acee90/snap-context/releases/latest/download/SnapContext-macos-arm64.dmg)** · Apple Silicon(M1 이상), macOS 12.3 이상
 
-| 동작 | Windows · Linux | macOS |
-| --- | --- | --- |
-| 캡처 시작 | `Ctrl+Shift+7` | `⌘+Shift+7` |
-| 최근 캡처 열기 | `Ctrl+Shift+8` | `⌘+Shift+8` |
-| 캡처 모드 | `1` 사각형 · `2` 창 · `3` 전체 화면 · `4` 자유형 | `3` 전체 화면 · `4` 영역 · 영역에서 `Space`로 창 선택 |
+Mac이 Apple Silicon 모델인지 모르겠다면 ** → 이 Mac에 관하여**에서 칩 이름을 확인하세요.
 
-최근 캡처 창 오른쪽 위의 설정에서 전역 단축키를 바꿀 수 있습니다. [캡처 도구 막대](docs/capture.png) · [캡처 직후 썸네일](docs/saved.png)
+1. **다운로드** 폴더에서 `SnapContext-macos-arm64.dmg`를 두 번 클릭합니다.
+2. 열린 창에서 **SnapContext**를 **응용 프로그램** 폴더에 끌어다 놓습니다. Finder의 **응용 프로그램**에서 SnapContext를 엽니다.
+3. 첫 캡처 때 macOS가 화면 기록 권한을 요청하면 SnapContext에 허용해 주세요. macOS 버전에 따라 **화면 기록** 또는 **화면 및 시스템 오디오 녹음**으로 표시됩니다. 허용 후 앱을 다시 열라는 메시지가 뜨면 재실행합니다. [화면 기록 권한 안내](https://support.apple.com/ko-kr/guide/mac-help/mchld6aa7d23/27/mac/27)
 
-## 캡처는 내 컴퓨터에 저장됩니다
+Mac 앱에는 임시 서명이 적용되어 있습니다. 위 링크로 받은 앱이 첫 실행 때 차단되면, 앱 열기를 시도한 뒤 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**를 선택할 수 있습니다. macOS 12에서는 **시스템 환경설정 → 보안 및 개인 정보 보호 → 일반**에서 열기 옵션을 찾으세요. [Apple의 앱 열기 안내](https://support.apple.com/ko-kr/102445)
 
-- 그림 폴더의 `SnapContext/`에 `창 제목 01.png`처럼 저장합니다. 파일명에는 캡처 영역에서 가장 넓게 보이는 창의 제목을 사용합니다.
-- 지난 24시간에 찍은 최근 5장은 `SnapContext/`에 두고, 나머지는 `Archive/`로 옮깁니다. 두 폴더의 캡처 모두 최근 캡처에서 찾을 수 있습니다.
-- 30일이 지난 캡처는 휴지통으로 이동합니다. 계속 쓰고 싶은 이미지는 **보관**을 눌러 남길 수 있습니다. 보관을 해제하면 그날부터 30일을 다시 셉니다.
+### Linux
+
+Ubuntu 24.04에서 빌드한 Linux 64비트(x86_64) 버전입니다. 앱 메뉴에서 **터미널**을 검색해 열고, 아래 명령을 복사해 붙여넣은 뒤 `Enter`를 누르세요. Ubuntu 터미널에서는 `Ctrl + Shift + V`로 붙여넣을 수 있습니다.
+
+```sh
+bash -c '
+set -e
+url=https://raw.githubusercontent.com/acee90/snap-context/main/scripts/install-linux.sh
+if command -v curl >/dev/null 2>&1; then
+  installer=$(curl -fsSL "$url")
+else
+  installer=$(wget -qO- "$url")
+fi
+bash -c "$installer"
+'
+```
+
+설치가 끝나면 **앱 메뉴**에서 `SnapContext`를 검색해 엽니다. 관리자 권한 없이 현재 계정에 설치됩니다. 업데이트할 때는 앱을 종료하고 같은 명령을 다시 실행하세요. [설치 스크립트 보기](scripts/install-linux.sh) · [AppImage 직접 다운로드](https://github.com/acee90/snap-context/releases/latest/download/SnapContext-linux-x64.AppImage)
+
+단축키가 반응하지 않으면 앱 창의 **새 캡처** 버튼을 사용해 보세요. Linux의 전역 단축키는 X11 세션에서 사용할 수 있습니다.
+
+## 첫 캡처 해보기
+
+1. SnapContext를 열고 **새 캡처**를 누릅니다. 키보드에서 시작하려면 Windows·Linux는 `Ctrl + Shift + 7`, Mac은 `⌘ + Shift + 7`을 누르세요.
+2. 화면에서 찍고 싶은 부분을 마우스로 드래그합니다. 창 하나나 화면 전체를 찍으려면 위쪽 도구 막대에서 모드를 바꿀 수 있습니다. `Esc`를 누르면 취소됩니다.
+3. 채팅이나 메일에서 `Ctrl + V` 또는 `⌘ + V`를 누르면 방금 찍은 이미지를 붙여넣을 수 있습니다. 파일로 첨부하려면 화면 오른쪽 아래에 잠깐 나타나는 작은 이미지를 첨부할 곳으로 끌어다 놓으세요. [캡처 도구 막대](docs/capture.png) · [캡처 직후 화면](docs/saved.png)
+
+### 찍어 둔 화면 다시 쓰기
+
+**최근 캡처**는 Windows·Linux에서 `Ctrl + Shift + 8`, Mac에서 `⌘ + Shift + 8`로 엽니다. 원하는 이미지를 클릭하면 다시 복사됩니다. 여러 장을 첨부하려면 체크 표시로 고른 뒤 선택한 이미지 중 하나를 채팅이나 메일의 첨부 영역으로 끌어다 놓으세요.
+
+<p align="center">
+  <img src="docs/history.png" width="360" alt="SnapContext 최근 캡처에서 이미지 두 장을 선택한 화면">
+</p>
+
+캡처는 컴퓨터의 **그림 → SnapContext** 폴더에 PNG로 저장됩니다. 30일이 지나면 휴지통으로 이동하므로 계속 쓰고 싶은 이미지는 최근 캡처에서 선택한 뒤 **보관**을 눌러 주세요. [전체 릴리스 및 변경 사항](https://github.com/acee90/snap-context/releases)
 
 <details>
 <summary>개발 및 릴리스</summary>
