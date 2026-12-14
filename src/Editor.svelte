@@ -2,6 +2,8 @@
   import { onMount, tick } from 'svelte';
   import {
     Scan,
+    ChevronLeft,
+    ChevronRight,
     Square,
     ArrowUpRight,
     Grid2x2,
@@ -14,6 +16,8 @@
     X,
   } from '@lucide/svelte';
   import { invoke, listen, type Capture } from './api';
+
+  import Thumbnail from './Thumbnail.svelte';
 
   type Tool = 'rect' | 'arrow' | 'mosaic' | 'number';
   type ShapeAnnotation = {
@@ -59,14 +63,47 @@
     annotations.filter((item) => item.type === 'number').length + 1,
   );
 
-  async function loadCapture(item: Capture) {
+  type Page = {
+    item: Capture;
+    marks: Annotation[];
+    redo: Annotation[];
+    copy?: Capture;
+  };
+  let pages = $state<Page[]>([]);
+  let index = $state(0);
+  let strip = $state<HTMLDivElement>();
+  const batch = $derived(pages.length > 1);
+
+  function begin(items: Capture[]) {
+    if (!items.length || saving) return;
+    pages = items.map(item => ({ item, marks: [], redo: [] }));
+    void loadCapture(0);
+  }
+
+  function remember() {
+    const page = pages[index];
+    if (page.marks !== annotations) page.copy = undefined;
+    page.marks = annotations;
+    page.redo = undone;
+  }
+
+  function navigate(next: number) {
+    if (saving || draft || next < 0 || next >= pages.length) return;
+    remember();
+    void loadCapture(next);
+  }
+
+  async function loadCapture(next: number) {
+    index = next;
+    const { item, marks, redo } = pages[next];
     const seq = ++loadSeq;
     capture = item;
     ready = false;
     loading = true;
     error = '';
-    annotations = [];
-    undone = [];
+    annotations = marks;
+    undone = redo;
+    void tick().then(() => strip?.children[next]?.scrollIntoView({ inline: "nearest", block: "nearest" }));
     draft = null;
     activePointer = null;
     baseImageData = null;
@@ -364,7 +401,42 @@
     await invoke('close_editor');
   }
 
+  async function encodeImage() {
+    if (!canvas || !ready) throw new Error(error || '캡처를 읽을 수 없습니다.');
+    draw();
+    const blob = await new Promise<Blob>((resolve, reject) =>
+      canvas!.toBlob(b => b ? resolve(b) : reject(new Error('PNG 인코딩에 실패했습니다.')), 'image/png'),
+    );
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+
+  async function saveBatch() {
+    if (saving || loading || draft) return;
+    remember();
+    saving = true;
+    try {
+      // Save oldest first so history displays the new copies in the same order.
+      for (let i = pages.length - 1; i >= 0; i--) {
+        const page = pages[i];
+        if (page.copy) continue;
+        if (index !== i || !ready) await loadCapture(i);
+        const bytes = await encodeImage();
+        page.copy = await invoke<Capture>('save_annotated_capture', bytes, {
+          headers: { 'x-capture-id': String(page.item.id), 'x-save-mode': 'batch-copy' },
+        });
+      }
+      await invoke('open_history', { copyIds: pages.map(p => p.copy!.id) });
+      await invoke('close_editor');
+    } catch (e) {
+      const completed = pages.filter(p => p.copy).length;
+      error = completed + '/' + pages.length + '장 저장됨 · ' + String(e);
+    } finally {
+      saving = false;
+    }
+  }
+
   async function save(asCopy: boolean) {
+    if (batch) return saveBatch();
     if (!capture || !ready || saving || !canvas) return;
     saving = true;
     error = '';
@@ -375,14 +447,7 @@
         return;
       }
       draft = null;
-      draw();
-      const blob = await new Promise<Blob>((resolve, reject) => {
-        canvas!.toBlob(
-          (b) => (b ? resolve(b) : reject(new Error('PNG 인코딩에 실패했습니다.'))),
-          'image/png',
-        );
-      });
-      const bytes = new Uint8Array(await blob.arrayBuffer());
+      const bytes = await encodeImage();
       await invoke<Capture>('save_annotated_capture', bytes, {
         headers: {
           'x-capture-id': String(capture.id),
@@ -399,6 +464,11 @@
 
   function onKey(e: KeyboardEvent) {
     if (saving) return;
+    if (batch && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      e.preventDefault();
+      navigate(index + (e.key === 'ArrowLeft' ? -1 : 1));
+      return;
+    }
     if (e.key === 'Escape') {
       e.preventDefault();
       if (draft) {
@@ -443,11 +513,13 @@
   }
 
   onMount(() => {
-    const sub = listen<Capture>('edit-capture', ({ payload }) => {
-      void loadCapture(payload);
+    let received = false;
+    const sub = listen<Capture[]>('edit-capture', ({ payload }) => {
+      received = true;
+      begin(payload);
     });
-    void invoke<Capture | null>('current_edit_capture').then((item) => {
-      if (item) void loadCapture(item);
+    void sub.then(() => invoke<Capture[] | null>('current_edit_capture')).then(items => {
+      if (!received && items) begin(items);
     });
     return () => {
       void sub.then((off) => off());
@@ -512,6 +584,24 @@
     </div>
   {/if}
 
+  {#if batch}
+    <nav class="batch-nav" aria-label="선택한 캡처">
+      <button class="icon" disabled={saving || !index} aria-label="이전 캡처" onclick={() => navigate(index - 1)}><ChevronLeft size={17} /></button>
+      <div class="batch-strip" bind:this={strip}>
+        {#each pages as page, i (page.item.id)}
+          {@const marked = (i === index ? annotations : page.marks).length > 0}
+          <button disabled={saving} aria-current={i === index ? 'true' : undefined}
+            title={page.item.name} aria-label={page.item.name + (marked ? ' 주석 있음' : '')}
+            onclick={() => navigate(i)}>
+            <Thumbnail id={page.item.id} />
+            {#if marked}<span class="marked"><Check size={12} /></span>{/if}
+          </button>
+        {/each}
+      </div>
+      <span aria-live="polite">{index + 1} / {pages.length}</span>
+      <button class="icon" disabled={saving || index === pages.length - 1} aria-label="다음 캡처" onclick={() => navigate(index + 1)}><ChevronRight size={17} /></button>
+    </nav>
+  {/if}
   <footer class="editor-toolbar">
     <div class="editor-tool-group" role="group" aria-label="주석 도구">
       <button
@@ -595,6 +685,13 @@
     </div>
 
     <div class="editor-actions">
+      {#if batch}
+        <button class="primary" disabled={saving || loading || !!draft} onclick={saveBatch}
+          title="모두 사본으로 저장하고 최근 캡처에서 함께 선택 (Enter)">
+          <CopyPlus size={14} />
+          {saving ? pages.filter(p => p.copy).length + '/' + pages.length + '장 저장 중' : '전체 사본 저장'}
+        </button>
+      {:else}
       <button
         class="quiet editor-copy-btn"
         disabled={!capture || !ready || saving}
@@ -611,6 +708,7 @@
       >
         <Check size={15} /><span>{saving ? '저장 중' : '복사 · 저장'}</span>
       </button>
+      {/if}
     </div>
   </footer>
 </main>

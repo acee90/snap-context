@@ -87,7 +87,7 @@ struct Desktop {
     clipboard: Mutex<Option<Clipboard>>,
     toast: Mutex<Option<Toast>>,
     toast_hover: Mutex<(bool, u64)>,
-    editing: Mutex<Option<Capture>>,
+    editing: Mutex<Option<Vec<Capture>>>,
     dragging: Mutex<Option<sharing::ActiveDrag>>,
     ocr_tx: mpsc::Sender<i64>,
 }
@@ -689,7 +689,13 @@ fn capture_failed(app: AppHandle, token: u64, message: String) -> Ui<()> {
 }
 
 #[tauri::command]
-fn open_history(app: AppHandle, capture_id: Option<i64>) -> Ui<()> {
+fn open_history(app: AppHandle, capture_id: Option<i64>, copy_ids: Option<Vec<i64>>) -> Ui<()> {
+    if let Some(ids) = copy_ids {
+        cleanup(&app)?;
+        history(&app)?;
+        app.emit_to("main", "select-copies", ids)?;
+        return Ok(());
+    }
     let monitor = capture::pointer_monitor(&app)?;
     Ok(show_history(&app, &monitor, capture_id)?)
 }
@@ -826,12 +832,21 @@ async fn rename_capture(app: AppHandle, id: i64, name: String) -> Ui<String> {
 }
 
 #[tauri::command]
-fn open_editor(app: AppHandle, capture_id: i64) -> Ui<()> {
+fn open_editor(app: AppHandle, capture_id: Option<i64>, capture_ids: Option<Vec<i64>>) -> Ui<()> {
     let state = app.state::<Desktop>();
-    let capture = state.library.lock().get(capture_id)?;
+    let mut ids = capture_ids.unwrap_or_else(|| capture_id.into_iter().collect());
+    let mut seen = std::collections::HashSet::new();
+    ids.retain(|id| seen.insert(*id));
+    if ids.is_empty() {
+        return Err(anyhow!("편집할 캡처를 선택하세요.").into());
+    }
+    let captures = {
+        let library = state.library.lock();
+        ids.into_iter().map(|id| library.get(id)).collect::<Result<Vec<_>>>()?
+    };
     cancel(&app, None)?;
     dismiss_toast(&app, None)?;
-    *state.editing.lock() = Some(capture.clone());
+    *state.editing.lock() = Some(captures.clone());
     let w = match app.get_webview_window("editor") {
         Some(existing) => existing,
         None => WebviewWindowBuilder::from_config(&app, window_config(&app, "editor")?)?.build()?,
@@ -841,12 +856,12 @@ fn open_editor(app: AppHandle, capture_id: i64) -> Ui<()> {
     w.show()?;
     center_on_monitor(&w, &monitor)?;
     w.set_focus()?;
-    app.emit_to("editor", "edit-capture", capture)?;
+    app.emit_to("editor", "edit-capture", captures)?;
     Ok(())
 }
 
 #[tauri::command]
-fn current_edit_capture(state: State<Desktop>) -> Option<Capture> {
+fn current_edit_capture(state: State<Desktop>) -> Option<Vec<Capture>> {
     state.editing.lock().clone()
 }
 
@@ -867,11 +882,16 @@ async fn save_annotated_capture(app: AppHandle, request: tauri::ipc::Request<'_>
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse().ok())
         .context("편집할 캡처 ID가 잘못되었습니다.")?;
-    let as_copy = request
+    let mode = request
         .headers()
         .get("x-save-mode")
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|s| s == "copy");
+        .context("저장 방식이 필요합니다.")?;
+    let batch = mode == "batch-copy";
+    let as_copy = matches!(mode, "copy" | "batch-copy");
+    if !as_copy && mode != "overwrite" {
+        return Err(anyhow!("지원하지 않는 저장 방식입니다.").into());
+    }
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err(anyhow!("이미지 데이터가 비어 있습니다.").into());
     };
@@ -905,6 +925,9 @@ async fn save_annotated_capture(app: AppHandle, request: tauri::ipc::Request<'_>
                     toast.name.clone_from(&saved.name);
                 }
             }
+            if batch {
+                return Ok((saved, None));
+            }
             let clipboard_err = copy_pixels(&state, &image.to_rgba8())
                 .err()
                 .map(|e| e.to_string());
@@ -912,6 +935,10 @@ async fn save_annotated_capture(app: AppHandle, request: tauri::ipc::Request<'_>
         }
     })
     .await??;
+    if batch {
+        let _ = app.state::<Desktop>().ocr_tx.send(saved.id);
+        return Ok(saved);
+    }
     if as_copy {
         cleanup(&app)?;
     }

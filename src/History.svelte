@@ -94,7 +94,7 @@
     saving: boolean;
   } | null>(null);
   let renameInput = $state<HTMLInputElement>();
-  let revealId: number | null = null;
+  let revealIds: number[] = [];
   let revision = 0,
     messageTimer: ReturnType<typeof setTimeout>;
   let gesture: { pointer: number; x: number; y: number; id: number; dragged: boolean } | null =
@@ -167,11 +167,12 @@
     if (query.trim()) {
       scheduleOcrSearch(query, true);
     }
-    const id = revealId;
-    revealId = null;
-    if (id !== null && items.some((item) => item.id === id)) {
+    const ids = revealIds.filter(id => items.some(item => item.id === id));
+    revealIds = [];
+    if (ids.length) {
+      const id = ids[0];
       query = '';
-      selection = [id];
+      selection = ids;
       selectionAnchor = id;
       await tick();
       const card = collection?.querySelector(`[data-capture-id="${id}"]`);
@@ -198,7 +199,12 @@
         renaming = null;
         closePreview();
         closeContextMenu();
-        revealId = payload;
+        revealIds = payload === null ? [] : [payload];
+        void run(refresh);
+      }),
+      listen<number[]>('select-copies', ({ payload }) => {
+        revealIds = payload;
+        flash('저장한 사본을 끌어서 함께 첨부하세요.');
         void run(refresh);
       }),
       listen<string>('notice', (e) => flash(e.payload, 0)),
@@ -600,6 +606,11 @@
       cancelRename(true);
     }
   }
+  function editSelection() {
+    const captureIds = shots.filter(s => selection.includes(s.id)).map(s => s.id);
+    closeContextMenu();
+    void run(() => invoke('open_editor', { captureIds }));
+  }
   function openEditor(item: Capture) {
     closePreview();
     closeContextMenu(false);
@@ -698,6 +709,11 @@
       !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
       !marquee && !gesture?.dragged
     ) {
+      if (selection.length > 1) {
+        e.preventDefault();
+        editSelection();
+        return;
+      }
       const item =
         selection.length === 1
           ? shots.find((s) => s.id === selection[0])
@@ -1058,6 +1074,10 @@
         >
           <ScanText size={14} /> 텍스트
         </button>
+      {:else}
+        <button class="mini-action" title="선택한 캡처 주석 편집 (E)" onclick={editSelection}>
+          <PenLine size={14} /> 주석 편집
+        </button>
       {/if}
       <button class="mini-action keep-action" disabled={saving} onclick={toggleKeep}>
         <KeepIcon size={14} /> {keepLabel}
@@ -1109,6 +1129,10 @@
           closeContextMenu(false);
           if (target) void startRename(target);
         }}><Pencil size={14} /><span>이름 변경</span><kbd class="menu-kbd">F2</kbd></button>
+      {:else}
+        <button role="menuitem" tabindex="-1" onclick={editSelection}>
+          <PenLine size={14} />{selection.length}장 주석 편집<kbd class="menu-kbd">E</kbd>
+        </button>
       {/if}
       <button role="menuitem" tabindex="-1" onclick={() => {
         closeContextMenu(true);

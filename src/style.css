@@ -1284,3 +1284,50 @@ footer > span {
     display: none;
   }
 }
+
+.batch-nav {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.batch-strip {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 4px;
+  scrollbar-width: thin;
+}
+.batch-strip button {
+  position: relative;
+  flex: 0 0 72px;
+  height: 48px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--thumb-ground);
+}
+.batch-strip button[aria-current] {
+  outline: 2px solid var(--accent);
+}
+.batch-strip img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.batch-strip .marked {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: white;
+  background: var(--accent);
+  border-radius: 50%;
+}
