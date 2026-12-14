@@ -1,11 +1,12 @@
 <script lang="ts">
   import { Image as ImageIcon } from '@lucide/svelte';
   import { invoke } from './api';
-  let { id }: { id: number } = $props();
+  let { id, version = '' }: { id: number; version?: string } = $props();
   let url = $state('');
   let host = $state<HTMLSpanElement>();
   $effect(() => {
     const current = id;
+    void version;
     if (!host) return;
     let active = true;
     let objectUrl = '';

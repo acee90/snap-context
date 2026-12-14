@@ -11,6 +11,7 @@ export interface Capture {
   deleteAt: number | null;
   width: number;
   height: number;
+  digest: string;
 }
 export interface Keys {
   capture: string;

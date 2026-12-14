@@ -33,12 +33,12 @@ pub struct Capture {
     pub delete_at: Option<i64>,
     pub width: u32,
     pub height: u32,
+    pub digest: String,
 }
 
 struct Entry {
     item: Capture,
     pending: String,
-    digest: String,
 }
 
 pub struct Library {
@@ -510,22 +510,30 @@ impl Library {
     ) -> Result<i64> {
         let subject = safe_subject(&clean_window_title(title, app));
         let image = DynamicImage::ImageRgba8(pixels.clone());
+        let png_bytes = encode(&image, ImageFormat::Png)?;
+        self.save_encoded(&png_bytes, &image, &subject, app, timestamp)
+    }
+
+    fn save_encoded(
+        &mut self,
+        png_bytes: &[u8],
+        image: &DynamicImage,
+        subject: &str,
+        app: &str,
+        timestamp: i64,
+    ) -> Result<i64> {
         let preview = encode(&image.thumbnail(240, 160), ImageFormat::Png)?;
         let mut temp = NamedTempFile::new_in(&self.root)?;
-        image.write_to(temp.as_file_mut(), ImageFormat::Png)?;
+        temp.as_file_mut().write_all(png_bytes)?;
         temp.as_file_mut().flush()?;
         temp.as_file().sync_all()?;
-        let digest = blake3::Hasher::new()
-            .update_reader(fs::File::open(temp.path())?)?
-            .finalize()
-            .to_hex()
-            .to_string();
+        let digest = blake3::hash(png_bytes).to_hex().to_string();
         loop {
             let tx = self.db.transaction()?;
             let mut n: i64 = tx
                 .query_row(
                     "SELECT last_number FROM counters WHERE subject=?1",
-                    [&subject],
+                    [subject],
                     |r| r.get(0),
                 )
                 .optional()?
@@ -556,8 +564,8 @@ impl Library {
                     name,
                     app,
                     timestamp,
-                    pixels.width(),
-                    pixels.height(),
+                    image.width(),
+                    image.height(),
                     preview,
                     digest,
                     timestamp.saturating_add(RETENTION)
@@ -584,7 +592,7 @@ impl Library {
 
     fn entries(&self) -> Result<Vec<Entry>> {
         let mut query = self.db.prepare(
-            "SELECT id,name,app,created_at,archived_at,delete_at,width,height,pending,digest
+            "SELECT id,name,app,created_at,archived_at,delete_at,width,height,digest,pending
                                          FROM captures ORDER BY created_at DESC,id DESC",
         )?;
         let entries = query
@@ -599,13 +607,151 @@ impl Library {
                         delete_at: r.get(5)?,
                         width: r.get(6)?,
                         height: r.get(7)?,
+                        digest: r.get(8)?,
                     },
-                    pending: r.get(8)?,
-                    digest: r.get(9)?,
+                    pending: r.get(9)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(entries)
+    }
+
+    pub fn get(&self, id: i64) -> Result<Capture> {
+        let entry = self
+            .db
+            .query_row(
+                "SELECT id,name,app,created_at,archived_at,delete_at,width,height,digest,pending
+                 FROM captures WHERE id=?1 AND pending!='save'",
+                [id],
+                |r| {
+                    Ok(Entry {
+                        item: Capture {
+                            id: r.get(0)?,
+                            name: r.get(1)?,
+                            app: r.get(2)?,
+                            created_at: r.get(3)?,
+                            archived_at: r.get(4)?,
+                            delete_at: r.get(5)?,
+                            width: r.get(6)?,
+                            height: r.get(7)?,
+                            digest: r.get(8)?,
+                        },
+                        pending: r.get(9)?,
+                    })
+                },
+            )
+            .optional()?
+            .context("캡처를 찾을 수 없습니다.")?;
+        ensure!(
+            self.capture_exists(&entry)?,
+            "파일이 원래 위치에 없습니다."
+        );
+        Ok(entry.item)
+    }
+
+    pub fn overwrite(&mut self, id: i64, png_bytes: &[u8], image: &DynamicImage) -> Result<Capture> {
+        let (name, app, created_at, archived_at, delete_at, pending): (
+            String,
+            String,
+            i64,
+            Option<i64>,
+            Option<i64>,
+            String,
+        ) = self
+            .db
+            .query_row(
+                "SELECT name,app,created_at,archived_at,delete_at,pending FROM captures WHERE id=?1",
+                [id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .optional()?
+            .context("편집할 캡처를 찾을 수 없습니다.")?;
+        ensure!(
+            pending.is_empty(),
+            "정리 중인 캡처입니다. 잠시 후 다시 시도하세요."
+        );
+        let target_path = self.capture_path(&name, archived_at.is_some());
+        ensure!(
+            fs::symlink_metadata(&target_path).is_ok_and(|m| m.is_file()),
+            "파일이 원래 위치에 없습니다."
+        );
+        let thumb = encode(&image.thumbnail(240, 160), ImageFormat::Png)?;
+        let digest = blake3::hash(png_bytes).to_hex().to_string();
+        let mut temp =
+            NamedTempFile::new_in(target_path.parent().context("저장 폴더 오류")?)?;
+        temp.as_file_mut().write_all(png_bytes)?;
+        temp.as_file_mut().flush()?;
+        temp.as_file().sync_all()?;
+        temp.persist(&target_path)
+            .map_err(|e| e.error)
+            .context("편집한 캡처를 저장할 수 없습니다.")?;
+        self.db.execute(
+            "UPDATE captures SET width=?2, height=?3, thumb=?4, digest=?5 WHERE id=?1",
+            params![id, image.width(), image.height(), thumb, digest],
+        )?;
+        Ok(Capture {
+            id,
+            name,
+            app,
+            created_at,
+            archived_at,
+            delete_at,
+            width: image.width(),
+            height: image.height(),
+            digest,
+        })
+    }
+
+    pub fn save_copy(
+        &mut self,
+        source_id: i64,
+        png_bytes: &[u8],
+        image: &DynamicImage,
+        timestamp: i64,
+    ) -> Result<Capture> {
+        let (name, app): (String, String) = self
+            .db
+            .query_row(
+                "SELECT name,app FROM captures WHERE id=?1 AND pending!='save'",
+                [source_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .context("원본 캡처를 찾을 수 없습니다.")?;
+        let trimmed = name.trim();
+        let stem = trimmed
+            .len()
+            .checked_sub(4)
+            .filter(|&split| {
+                trimmed
+                    .get(split..)
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case(".png"))
+            })
+            .and_then(|split| trimmed.get(..split))
+            .map(str::trim)
+            .unwrap_or(trimmed);
+        let raw_subject = match stem.rsplit_once(' ') {
+            Some((head, tail))
+                if !head.trim().is_empty()
+                    && tail.len() >= 2
+                    && tail.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                head
+            }
+            _ => stem,
+        };
+        let subject = safe_subject(raw_subject);
+        let id = self.save_encoded(png_bytes, image, &subject, &app, timestamp)?;
+        self.get(id)
     }
 
     pub fn list(&self) -> Result<Vec<Capture>> {
@@ -871,7 +1017,7 @@ impl Library {
         };
         if e.pending == "save" {
             if path.try_exists()? {
-                verify(path, &e.digest)?;
+                verify(path, &e.item.digest)?;
                 self.db
                     .execute("UPDATE captures SET pending='' WHERE id=?1", [c.id])?;
             } else {
@@ -891,7 +1037,7 @@ impl Library {
         let due = c.delete_at.is_some_and(|t| t <= time);
         if delete_now || due || e.pending == "trash" {
             if path.try_exists()? {
-                verify(path, &e.digest)?;
+                verify(path, &e.item.digest)?;
                 self.db
                     .execute("UPDATE captures SET pending='trash' WHERE id=?1", [c.id])?;
                 trash_file(path)?;
@@ -907,7 +1053,7 @@ impl Library {
                 !archive.try_exists()?,
                 "Archive에 같은 이름의 파일이 있습니다."
             );
-            verify(&recent, &e.digest)?;
+            verify(&recent, &e.item.digest)?;
             self.db
                 .execute("UPDATE captures SET pending='move' WHERE id=?1", [c.id])?;
             return self.archive(e, &recent, &archive, time);
@@ -917,7 +1063,7 @@ impl Library {
 
     fn archive(&self, e: &Entry, recent: &Path, archive: &Path, time: i64) -> Result<bool> {
         if !archive.try_exists()? {
-            verify(recent, &e.digest)?;
+            verify(recent, &e.item.digest)?;
             // Stage a copy in the destination directory. Publication must never overwrite a user's file.
             if fs::hard_link(recent, archive).is_err() && !archive.try_exists()? {
                 let mut tmp =
@@ -927,9 +1073,9 @@ impl Library {
                 tmp.persist_noclobber(archive)?;
             }
         }
-        verify(archive, &e.digest)?;
+        verify(archive, &e.item.digest)?;
         if recent.try_exists()? {
-            verify(recent, &e.digest)?;
+            verify(recent, &e.item.digest)?;
             fs::remove_file(recent)?;
         }
         self.db.execute(
@@ -1316,5 +1462,66 @@ mod tests {
             lib.path(next_id).unwrap(),
             lib.root.join("설계 일정 02.png")
         );
+    }
+
+    #[test]
+    fn overwrite_replaces_png_updates_thumb_and_digest_and_survives_clean() {
+        let dir = tempdir().unwrap();
+        let mut lib = library(&dir);
+        let id = save(&mut lib, 100);
+        let initial = lib.get(id).unwrap();
+        assert_eq!((initial.width, initial.height), (3, 2));
+
+        let edited = DynamicImage::ImageRgba8(RgbaImage::from_pixel(6, 4, Rgba([9, 8, 7, 255])));
+        let edited_bytes = encode(&edited, ImageFormat::Png).unwrap();
+        let updated = lib.overwrite(id, &edited_bytes, &edited).unwrap();
+        assert_eq!((updated.width, updated.height), (6, 4));
+        assert_ne!(updated.digest, initial.digest);
+        assert_eq!(fs::read(lib.path(id).unwrap()).unwrap(), edited_bytes);
+        assert_eq!(lib.get(id).unwrap().digest, updated.digest);
+        assert_eq!(lib.list().unwrap()[0].width, 6);
+        assert!(lib.thumbnail(id).unwrap().starts_with(b"\x89PNG"));
+
+        let report = sweep(&mut lib, 100 + DAY);
+        assert!(report.changed);
+        assert!(report.errors.is_empty());
+        let archived = lib.get(id).unwrap();
+        assert!(archived.archived_at.is_some());
+        assert_eq!(lib.path(id).unwrap(), lib.root.join("Archive/설계 일정 01.png"));
+
+        let edited2 = DynamicImage::ImageRgba8(RgbaImage::from_pixel(8, 5, Rgba([4, 5, 6, 255])));
+        let edited2_bytes = encode(&edited2, ImageFormat::Png).unwrap();
+        let updated2 = lib.overwrite(id, &edited2_bytes, &edited2).unwrap();
+        assert!(updated2.archived_at.is_some());
+        assert_eq!((updated2.width, updated2.height), (8, 5));
+        assert_eq!(fs::read(lib.path(id).unwrap()).unwrap(), edited2_bytes);
+
+        lib.db
+            .execute("UPDATE captures SET pending='move' WHERE id=?1", [id])
+            .unwrap();
+        assert!(lib.overwrite(id, &edited2_bytes, &edited2).is_err());
+    }
+
+    #[test]
+    fn save_copy_preserves_original_and_increments_sequence() {
+        let dir = tempdir().unwrap();
+        let mut lib = library(&dir);
+        let orig_img = RgbaImage::from_pixel(3, 2, Rgba([1, 2, 3, 255]));
+        let orig_id = lib
+            .save(&orig_img, "결제 개편 시안", "Chrome", 10)
+            .unwrap();
+        let orig_bytes = fs::read(lib.path(orig_id).unwrap()).unwrap();
+
+        let copy_img = DynamicImage::ImageRgba8(RgbaImage::from_pixel(4, 4, Rgba([20, 30, 40, 255])));
+        let copy_bytes = encode(&copy_img, ImageFormat::Png).unwrap();
+        let copy1 = lib.save_copy(orig_id, &copy_bytes, &copy_img, 20).unwrap();
+        assert_eq!(copy1.name, "결제 개편 시안 02.png");
+        assert_eq!((copy1.width, copy1.height), (4, 4));
+        assert_eq!(fs::read(lib.path(orig_id).unwrap()).unwrap(), orig_bytes);
+        assert_eq!(fs::read(lib.path(copy1.id).unwrap()).unwrap(), copy_bytes);
+
+        lib.rename(copy1.id, "최종 시안").unwrap();
+        let copy2 = lib.save_copy(copy1.id, &copy_bytes, &copy_img, 30).unwrap();
+        assert_eq!(copy2.name, "최종 시안 01.png");
     }
 }

@@ -778,9 +778,37 @@ footer > span {
   padding: 3px 8px 3px 12px;
 }
 .capture-preview-header strong {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.preview-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.preview-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  background: var(--toolbar);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 620;
+}
+.preview-edit-btn:hover {
+  background: var(--selected);
+}
+.preview-edit-btn kbd {
+  font-size: 10px;
+  line-height: 13px;
+  min-width: 15px;
+  padding: 0 3px;
 }
 .capture-preview-image {
   display: grid;
@@ -946,6 +974,11 @@ footer > span {
   color: var(--line);
   font-size: 10px;
 }
+.saved-toast-shell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
 .saved-toast {
   position: relative;
   display: block;
@@ -976,11 +1009,211 @@ footer > span {
   color: white;
   background: #18251ed9;
   opacity: 0;
+  transition: opacity 0.12s ease;
+  pointer-events: none;
 }
-.saved-toast:hover .toast-caption,
-.saved-toast:focus-visible .toast-caption,
+.toast-edit-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 640;
+  color: #fff;
+  background: #18251ed9;
+  border: 1px solid #ffffff38;
+  box-shadow: 0 2px 6px #00000033;
+  opacity: 0;
+  transition: opacity 0.12s ease, background 0.12s ease;
+}
+.toast-edit-btn:hover {
+  background: #254f82;
+}
+.saved-toast-shell:hover .toast-caption,
+.saved-toast-shell:focus-within .toast-caption,
+.saved-toast-shell:hover .toast-edit-btn,
+.saved-toast-shell:focus-within .toast-edit-btn,
 .toast-caption.toast-error { opacity: 1; }
 .toast-fallback { font-size: 12px; }
+.editor-shell {
+  --ink: #202b38;
+  --muted: #536478;
+  --line: #dbe2eb;
+  --accent: #254f82;
+  --accent-hover: #1c416e;
+  --surface: #fff;
+  --toolbar: #eaf0f7;
+  --selected: #e6eef9;
+  --selection-edge: #426fa5;
+  --paper: #f7f9fc;
+  --thumb-ground: #e7edf4;
+  color: var(--ink);
+  border-color: #cbd6e3;
+}
+.editor-shell :is(button, input):focus-visible {
+  outline-color: var(--selection-edge);
+}
+.editor-title-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.editor-title-meta .wordmark {
+  min-width: 0;
+}
+.editor-filename {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 42vw;
+}
+.editor-pill {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.editor-pill.accent {
+  background: var(--selected);
+  border-color: var(--selection-edge);
+  color: var(--accent);
+}
+.editor-stage {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: var(--thumb-ground);
+  overflow: hidden;
+}
+.editor-canvas {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 6px;
+  background: var(--surface);
+  box-shadow: 0 4px 18px #14253c24;
+  cursor: crosshair;
+  touch-action: none;
+}
+.editor-canvas.stamp-cursor {
+  cursor: pointer;
+}
+.editor-canvas.hidden {
+  display: none;
+}
+.editor-status {
+  color: var(--muted);
+  font-size: 13px;
+}
+.editor-status.editor-error {
+  color: #973d30;
+}
+.editor-toolbar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 8px 14px;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+}
+.editor-tool-group,
+.editor-color-group,
+.editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.editor-actions {
+  margin-left: auto;
+  gap: 6px;
+}
+.editor-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.editor-tool-btn:hover {
+  background: var(--toolbar);
+  color: var(--ink);
+}
+.editor-tool-btn.active {
+  background: var(--accent);
+  color: var(--surface);
+}
+.editor-tool-btn.active:hover {
+  background: var(--accent-hover);
+}
+.editor-tool-btn kbd {
+  font-size: 10px;
+  line-height: 13px;
+  min-width: 15px;
+  padding: 0 3px;
+}
+.editor-tool-btn.active kbd {
+  background: var(--accent-hover);
+  border-color: var(--selection-edge);
+  color: var(--surface);
+}
+.editor-divider {
+  width: 1px;
+  height: 22px;
+  background: var(--line);
+  margin: 0 2px;
+}
+.editor-color-group {
+  gap: 7px;
+  padding: 0 4px;
+}
+.editor-swatch {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 999px;
+  border: 2px solid var(--surface);
+  box-shadow: 0 0 0 1px #98adc5;
+  transition: transform 0.1s ease;
+}
+.editor-swatch:hover {
+  transform: scale(1.08);
+}
+.editor-swatch.active {
+  box-shadow: 0 0 0 2px var(--ink);
+}
+.editor-copy-btn {
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+}
+.editor-copy-btn:hover:not(:disabled) {
+  background: var(--toolbar);
+}
 @media (max-width: 390px) {
   .history-shell {
     --gutter: 12px;

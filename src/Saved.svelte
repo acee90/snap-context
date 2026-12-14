@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { Pencil } from '@lucide/svelte';
   import { invoke, listen, type Toast } from './api';
 
   let shot = $state<Toast | null>(null);
@@ -33,6 +34,12 @@
       void invoke('open_history', { captureId: shot.id });
     }
     didDrag = false;
+  }
+  function onEnter() {
+    if (shot) void invoke('set_toast_hover', { id: shot.id, hovered: true });
+  }
+  function onLeave() {
+    if (shot) void invoke('set_toast_hover', { id: shot.id, hovered: false });
   }
 
   onMount(() => {
@@ -78,26 +85,46 @@
 </script>
 
 {#if shot}
-  <button
-    class="saved-toast"
-    aria-label={shot.name + ' 저장됨. 최근 캡처 열기'}
-    title={dragError || '클릭해 최근 캡처 열기 · 끌어 첨부'}
-    onpointerdown={startGesture}
-    onpointermove={moveGesture}
-    onpointerup={endGesture}
-    onpointercancel={endGesture}
-    onlostpointercapture={endGesture}
-    onclick={openHistory}
+  <div
+    class="saved-toast-shell"
+    role="group"
+    aria-label="저장된 캡처 알림"
+    onpointerenter={onEnter}
+    onpointerleave={onLeave}
   >
-    {#if preview}
-      <img src={preview} alt="" draggable="false" />
-    {:else}
-      <span class="toast-fallback">캡처 저장됨</span>
-    {/if}
-    {#if dragError}
-      <span class="toast-caption toast-error" role="status">파일을 끌어 놓을 수 없어요.</span>
-    {:else if preview}
-      <span class="toast-caption">{shot.name}</span>
-    {/if}
-  </button>
+    <button
+      class="saved-toast"
+      aria-label={shot.name + ' 저장됨. 최근 캡처 열기'}
+      title={dragError || '클릭해 최근 캡처 열기 · 끌어 첨부'}
+      onpointerdown={startGesture}
+      onpointermove={moveGesture}
+      onpointerup={endGesture}
+      onpointercancel={endGesture}
+      onlostpointercapture={endGesture}
+      onclick={openHistory}
+    >
+      {#if preview}
+        <img src={preview} alt="" draggable="false" />
+      {:else}
+        <span class="toast-fallback">캡처 저장됨</span>
+      {/if}
+      {#if dragError}
+        <span class="toast-caption toast-error" role="status">파일을 끌어 놓을 수 없어요.</span>
+      {:else if preview}
+        <span class="toast-caption">{shot.name}</span>
+      {/if}
+    </button>
+    <button
+      class="toast-edit-btn"
+      title="빠른 주석 편집"
+      aria-label={shot.name + ' 주석 편집'}
+      onpointerdown={(e) => e.stopPropagation()}
+      onclick={(e) => {
+        e.stopPropagation();
+        if (shot) void invoke('open_editor', { captureId: shot.id });
+      }}
+    >
+      <Pencil size={12} /> <span>편집</span>
+    </button>
+  </div>
 {/if}
