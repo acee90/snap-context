@@ -640,6 +640,30 @@ async fn set_capture_kept(app: AppHandle, ids: Vec<i64>, kept: bool) -> Ui<()> {
 }
 
 #[tauri::command]
+async fn rename_capture(app: AppHandle, id: i64, name: String) -> Ui<String> {
+    let renamed = tauri::async_runtime::spawn_blocking({
+        let app = app.clone();
+        move || -> Result<String> {
+            let state = app.state::<Desktop>();
+            let drag = state.dragging.lock();
+            if drag.is_some() {
+                return Err(anyhow!("파일을 끌어 놓은 뒤 이름을 변경하세요."));
+            }
+            let renamed = state.library.lock().rename(id, &name)?;
+            if let Some(toast) = state.toast.lock().as_mut() {
+                if toast.id == id {
+                    toast.name.clone_from(&renamed);
+                }
+            }
+            Ok(renamed)
+        }
+    })
+    .await??;
+    app.emit_to("main", "library-changed", ())?;
+    Ok(renamed)
+}
+
+#[tauri::command]
 async fn delete_captures(app: AppHandle, ids: Vec<i64>) -> Ui<()> {
     let result = {
         let state = app.state::<Desktop>();
@@ -832,6 +856,7 @@ fn main() {
             open_capture,
             copy_capture,
             set_capture_kept,
+            rename_capture,
             delete_captures,
             open_folder,
             drag_files,
