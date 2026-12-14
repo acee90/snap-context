@@ -14,6 +14,7 @@
     Clock3,
     Bookmark,
     BookmarkCheck,
+    Pencil,
     Trash2,
     Grip,
     ChevronRight,
@@ -74,6 +75,13 @@
   let previewDialog = $state<HTMLDialogElement>();
   let preview = $state<{ item: Capture; url: string; error: boolean }>();
   let previewRequest = 0;
+  let renaming = $state<{
+    id: number;
+    value: string;
+    originalStem: string;
+    saving: boolean;
+  } | null>(null);
+  let renameInput = $state<HTMLInputElement>();
   let revealId: number | null = null;
   let revision = 0,
     messageTimer: ReturnType<typeof setTimeout>;
@@ -105,6 +113,7 @@
     loaded = true;
     selection = selection.filter((id) => items.some((item) => item.id === id));
     if (!selection.length) closeContextMenu();
+    if (renaming && !items.some((item) => item.id === renaming!.id)) renaming = null;
     const id = revealId;
     revealId = null;
     if (id !== null && items.some((item) => item.id === id)) {
@@ -133,6 +142,7 @@
       }),
       listen<number | null>('show-history', ({ payload }) => {
         settings = false;
+        renaming = null;
         closePreview();
         closeContextMenu();
         revealId = payload;
@@ -396,6 +406,7 @@
   }
   function onContextMenu(e: MouseEvent) {
     if (!(e.target instanceof Element)) return;
+    if (e.target.closest('.rename-form')) return;
     const card = e.target.closest<HTMLElement>('[data-capture-id]');
     if (!card) return;
     e.preventDefault();
@@ -422,6 +433,87 @@
       if (request === previewRequest && preview) preview.error = true;
     }
   }
+  function stripPngExt(name: string): string {
+    return name.replace(/\.png$/i, '');
+  }
+  function focusCardThumb(id: number) {
+    collection
+      ?.querySelector<HTMLButtonElement>(`[data-capture-id="${id}"] .thumb`)
+      ?.focus({ preventScroll: true });
+  }
+  async function startRename(item: Capture) {
+    if (saving || renaming?.saving) return;
+    closePreview();
+    closeContextMenu(false);
+    selection = [item.id];
+    selectionAnchor = item.id;
+    const stem = stripPngExt(item.name);
+    renaming = { id: item.id, value: stem, originalStem: stem, saving: false };
+    await tick();
+    renameInput?.scrollIntoView({ block: 'nearest' });
+    renameInput?.focus();
+    renameInput?.select();
+  }
+  function cancelRename(restoreFocus = false) {
+    const id = renaming?.id;
+    renaming = null;
+    if (restoreFocus && id !== undefined) {
+      void tick().then(() => focusCardThumb(id));
+    }
+  }
+  async function commitRename(restoreFocus = false, fromBlur = false) {
+    if (!renaming || renaming.saving) return;
+    const { id, value, originalStem } = renaming;
+    const trimmed = stripPngExt(value.trim()).trim();
+    if (!trimmed) {
+      if (fromBlur) {
+        renaming = null;
+        return;
+      }
+      flash('새 이름을 입력하세요.');
+      renameInput?.focus();
+      return;
+    }
+    if (trimmed === originalStem) {
+      cancelRename(restoreFocus);
+      return;
+    }
+    renaming.saving = true;
+    try {
+      const renamed = await invoke<string>('rename_capture', { id, name: trimmed });
+      renaming = null;
+      await refresh();
+      flash(`이름을 '${renamed}'(으)로 변경했어요.`);
+      if (restoreFocus) {
+        await tick();
+        focusCardThumb(id);
+      }
+    } catch (e) {
+      flash(String(e), 0);
+      if (renaming?.id === id) {
+        if (fromBlur) {
+          renaming = null;
+        } else {
+          renaming.saving = false;
+          await tick();
+          renameInput?.focus();
+          renameInput?.select();
+        }
+      }
+    }
+  }
+  function onRenameKey(e: KeyboardEvent) {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      void commitRename(true, false);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelRename(true);
+    }
+  }
   function captureAt(target: Element) {
     const id = Number(target.closest<HTMLElement>('[data-capture-id]')?.dataset.captureId);
     return shots.find((item) => item.id === id);
@@ -435,14 +527,26 @@
       return;
     }
     if (settings) return;
+    if (renaming) {
+      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        cancelRename(true);
+      }
+      return;
+    }
     if (context) {
       if (e.key === 'Tab' || e.key === 'Escape') {
         closeContextMenu(true);
         if (e.key === 'Escape') e.preventDefault();
       } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
-        const items = contextMenu?.querySelectorAll('button');
-        if (items?.length) (e.target === items[0] ? items[1] : items[0])?.focus();
+        const items = Array.from(contextMenu?.querySelectorAll<HTMLButtonElement>('button') ?? []);
+        if (items.length) {
+          const current = items.indexOf(e.target as HTMLButtonElement);
+          const delta = e.key === 'ArrowDown' ? 1 : -1;
+          const next = current === -1 ? 0 : (current + delta + items.length) % items.length;
+          items[next]?.focus();
+        }
       }
       return;
     }
@@ -461,6 +565,23 @@
       (e.target instanceof HTMLElement &&
         (e.target.isContentEditable || e.target.matches('input, textarea, select')))
     ) return;
+    if (
+      e.key === 'F2' &&
+      !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
+      !marquee && !gesture?.dragged
+    ) {
+      const item =
+        selection.length === 1
+          ? shots.find((s) => s.id === selection[0])
+          : selection.length === 0 && e.target instanceof Element
+            ? captureAt(e.target)
+            : undefined;
+      if (item) {
+        e.preventDefault();
+        void startRename(item);
+      }
+      return;
+    }
     if (e.key === ' ' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
       if (!(e.target instanceof Element)) return;
       if (e.target.matches('[role="checkbox"]:focus-visible')) return;
@@ -614,7 +735,7 @@
         bind:this={collection}
         oncontextmenu={onContextMenu}
         ondblclick={(e) => {
-          if (!(e.target instanceof Element) || e.target.closest('.check')) return;
+          if (!(e.target instanceof Element) || e.target.closest('.check, .rename-form')) return;
           if (e.ctrlKey || e.metaKey || e.shiftKey) return;
           const item = captureAt(e.target);
           if (item) void run(() => invoke('open_capture', { id: item.id }));
@@ -667,9 +788,9 @@
                     <div class="image-wrap">
                       <button
                         class="thumb"
-                        title="클릭해 복사 · 두 번 클릭해 기본 앱에서 열기 · Space로 미리보기 · 끌어 첨부"
+                        title="클릭해 복사 · 두 번 클릭해 기본 앱에서 열기 · Space로 미리보기 · F2로 이름 변경 · 끌어 첨부"
                         aria-label={item.name + ' 복사'}
-                        aria-keyshortcuts="Space"
+                        aria-keyshortcuts="Space F2"
                         onpointerdown={(e) => startFileGesture(e, item.id)}
                         onpointermove={moveFileGesture}
                         onpointerup={endFileGesture}
@@ -698,7 +819,23 @@
                       >
                     </div>
                     <div class="caption">
-                      <strong title={item.name}>{item.name}</strong>
+                      {#if renaming?.id === item.id}
+                        <div class="rename-form">
+                          <input
+                            bind:this={renameInput}
+                            class="rename-input"
+                            type="text"
+                            aria-label="캡처 이름 변경"
+                            maxlength={64}
+                            disabled={renaming.saving}
+                            bind:value={renaming.value}
+                            onkeydown={onRenameKey}
+                            onblur={() => void commitRename(false, true)}
+                          />
+                        </div>
+                      {:else}
+                        <strong title={item.name}>{item.name}</strong>
+                      {/if}
                       <small class="capture-meta">
                         <time datetime={new Date(item.createdAt * 1000).toISOString()}>
                           {localTime(item.createdAt)}
@@ -798,6 +935,13 @@
       style:left={context.x + 'px'}
       style:top={context.y + 'px'}
     >
+      {#if selection.length === 1}
+        <button role="menuitem" tabindex="-1" onclick={() => {
+          const target = shots.find((s) => s.id === selection[0]);
+          closeContextMenu(false);
+          if (target) void startRename(target);
+        }}><Pencil size={14} /><span>이름 변경</span><kbd class="menu-kbd">F2</kbd></button>
+      {/if}
       <button role="menuitem" tabindex="-1" onclick={() => {
         closeContextMenu(true);
         void toggleKeep();

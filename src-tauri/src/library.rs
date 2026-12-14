@@ -1,4 +1,4 @@
-use anyhow::{ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use image::{DynamicImage, ImageFormat, RgbaImage};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -52,8 +52,14 @@ pub struct Cleanup {
     pub errors: Vec<String>,
 }
 
-fn safe_subject(title: &str) -> String {
-    let cleaned: String = title
+fn strip_invisible(text: &str) -> String {
+    text.chars()
+        .filter(|&c| !matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}'))
+        .collect()
+}
+
+fn sanitize_filename_stem(raw: &str, max_chars: usize) -> Option<String> {
+    let cleaned: String = strip_invisible(raw)
         .chars()
         .map(|c| {
             if c.is_control() || r#"<>:"/\|?*"#.contains(c) {
@@ -68,9 +74,12 @@ fn safe_subject(title: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .chars()
-        .take(56)
+        .take(max_chars)
         .collect();
     let short = short.trim_matches(['.', ' ']);
+    if short.is_empty() {
+        return None;
+    }
     // Windows treats a reserved device name before the first dot as a device, even with a suffix.
     let first = short
         .split('.')
@@ -89,12 +98,339 @@ fn safe_subject(title: &str) -> String {
             )
         })
     {
-        return format!("_{short}");
+        return Some(format!("_{short}"));
     }
-    if short.is_empty() {
-        "화면 캡처".into()
+    Some(short.into())
+}
+
+fn safe_subject(title: &str) -> String {
+    sanitize_filename_stem(title, 56).unwrap_or_else(|| "화면 캡처".into())
+}
+
+fn is_numeric_badge(inner: &str) -> bool {
+    let inner = inner.trim();
+    let core = inner.strip_suffix('+').unwrap_or(inner);
+    !core.is_empty()
+        && core.chars().any(|c| c.is_ascii_digit())
+        && core.chars().all(|c| c.is_ascii_digit() || c == ',')
+}
+
+fn strip_leading_prefixes(mut s: &str) -> &str {
+    loop {
+        s = s.trim_start();
+        let Some(first) = s.chars().next() else {
+            return "";
+        };
+        if matches!(
+            first,
+            '●' | '•'
+                | '◦'
+                | '▪'
+                | '▫'
+                | '🔴'
+                | '🔵'
+                | '🟢'
+                | '🟡'
+                | '🟠'
+                | '🟣'
+                | '⚪'
+                | '⚫'
+                | '🔔'
+                | '🔊'
+                | '🔇'
+                | '▶'
+                | '▸'
+        ) {
+            let rest = s[first.len_utf8()..].trim_start();
+            if !rest.is_empty() {
+                s = rest;
+                continue;
+            }
+        }
+        if first == '*' && s[1..].starts_with(char::is_whitespace) {
+            let rest = s[1..].trim_start();
+            if !rest.is_empty() {
+                s = rest;
+                continue;
+            }
+        }
+        if first == '(' || first == '[' {
+            let close = if first == '(' { ')' } else { ']' };
+            if let Some(end) = s[1..].find(close) {
+                let inner = &s[1..1 + end];
+                let after = &s[1 + end + 1..];
+                if is_numeric_badge(inner) && after.starts_with(char::is_whitespace) {
+                    let rest = after.trim_start();
+                    if !rest.is_empty() {
+                        s = rest;
+                        continue;
+                    }
+                }
+            }
+        }
+        return s;
+    }
+}
+
+fn strip_trailing_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+    let char_count = suffix.chars().count();
+    let (idx, _) = s.char_indices().rev().nth(char_count.checked_sub(1)?)?;
+    s.get(idx..)
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+        .then_some(&s[..idx])
+}
+
+fn strip_trailing_private_tag(s: &str) -> &str {
+    const TAGS: &[&str] = &[
+        "(incognito)",
+        "(inprivate)",
+        "(private browsing)",
+        "(private)",
+        "(시크릿 모드)",
+        "(시크릿)",
+        "(inprivate 브라우징)",
+        "(guest)",
+        "(게스트)",
+    ];
+    let trimmed = s.trim_end();
+    for tag in TAGS {
+        if let Some(prefix) = strip_trailing_suffix_ci(trimmed, tag) {
+            let prefix = prefix.trim_end();
+            if !prefix.is_empty() {
+                return prefix;
+            }
+        }
+    }
+    trimmed
+}
+
+fn strip_edge_multi_tab_tail(s: &str) -> Option<&str> {
+    let trimmed = s.trim_end();
+    if let Some(before_pages) = trimmed
+        .strip_suffix(" more pages")
+        .or_else(|| trimmed.strip_suffix(" more page"))
+    {
+        let digits_len = before_pages
+            .bytes()
+            .rev()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if digits_len > 0 {
+            let before_digits = &before_pages[..before_pages.len() - digits_len];
+            if let Some(head) = before_digits.strip_suffix(" and ") {
+                let head = head.trim_end();
+                if !head.is_empty() {
+                    return Some(head);
+                }
+            }
+        }
+    }
+    if let Some(before_pages) = trimmed.strip_suffix("개 페이지") {
+        let digits_len = before_pages
+            .bytes()
+            .rev()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if digits_len > 0 {
+            let before_digits = &before_pages[..before_pages.len() - digits_len];
+            if let Some(head) = before_digits.strip_suffix(" 외 ") {
+                let head = head.trim_end();
+                if !head.is_empty() {
+                    return Some(head);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn normalize_app_name(app: &str) -> String {
+    let trimmed = app.trim();
+    let lower = trimmed.to_lowercase();
+    for ext in [".exe", ".app"] {
+        if let Some(stripped) = lower.strip_suffix(ext) {
+            return stripped.trim().to_string();
+        }
+    }
+    lower
+}
+
+fn is_known_browser(name: &str) -> bool {
+    const KNOWN_BROWSERS: &[&str] = &[
+        "google chrome",
+        "chrome",
+        "google chrome canary",
+        "chromium",
+        "arc",
+        "microsoft edge",
+        "edge",
+        "microsoft edge dev",
+        "microsoft edge beta",
+        "microsoft edge canary",
+        "mozilla firefox",
+        "firefox",
+        "firefox developer edition",
+        "firefox nightly",
+        "safari",
+        "brave",
+        "brave browser",
+        "opera",
+        "opera gx",
+        "vivaldi",
+        "whale",
+        "naver whale",
+        "네이버 웨일",
+        "zen browser",
+    ];
+    let lower = strip_trailing_private_tag(name).to_lowercase();
+    KNOWN_BROWSERS.contains(&lower.as_str())
+}
+
+fn is_known_app(name: &str) -> bool {
+    const KNOWN_APPS: &[&str] = &[
+        "figma",
+        "figma desktop",
+        "visual studio code",
+        "vs code",
+        "code",
+        "visual studio code - insiders",
+        "cursor",
+        "windsurf",
+        "zed",
+        "sublime text",
+        "intellij idea",
+        "webstorm",
+        "pycharm",
+        "android studio",
+        "xcode",
+        "antigravity",
+        "notion",
+        "slack",
+        "discord",
+        "linear",
+        "jira",
+        "confluence",
+        "obsidian",
+        "microsoft teams",
+        "teams",
+        "zoom",
+        "zoom workplace",
+        "microsoft word",
+        "word",
+        "microsoft excel",
+        "excel",
+        "microsoft powerpoint",
+        "powerpoint",
+        "google docs",
+        "google sheets",
+        "google slides",
+        "google drive",
+        "postman",
+        "insomnia",
+        "warp",
+        "iterm2",
+        "terminal",
+        "windows terminal",
+        "finder",
+        "file explorer",
+        "파일 탐색기",
+    ];
+    let lower = name.trim().to_lowercase();
+    KNOWN_APPS.contains(&lower.as_str())
+}
+
+fn is_browser_profile(name: &str) -> bool {
+    let lower = name.trim().to_lowercase();
+    if matches!(
+        lower.as_str(),
+        "inprivate" | "incognito" | "guest" | "개인" | "게스트" | "시크릿" | "시크릿 모드"
+    ) {
+        return true;
+    }
+    lower
+        .strip_prefix("profile ")
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn strip_trailing_suffixes<'a>(mut s: &'a str, app: &str) -> &'a str {
+    const SEPARATORS: [&str; 5] = [" - ", " – ", " — ", " | ", " · "];
+    let app_norm = normalize_app_name(app);
+    let mut stripped_browser = false;
+
+    loop {
+        s = strip_trailing_private_tag(s);
+        if let Some(before_insiders) = strip_trailing_suffix_ci(s, "visual studio code - insiders")
+        {
+            if let Some(sep_left) = SEPARATORS
+                .iter()
+                .filter_map(|sep| before_insiders.strip_suffix(sep).map(str::trim_end))
+                .next()
+            {
+                if !sep_left.is_empty() {
+                    s = sep_left;
+                    continue;
+                }
+            }
+        }
+
+        let Some((left, right)) = SEPARATORS
+            .iter()
+            .filter_map(|sep| s.rfind(sep).map(|idx| (idx, sep.len())))
+            .max_by_key(|&(idx, _)| idx)
+            .map(|(idx, len)| (s[..idx].trim(), s[idx + len..].trim()))
+        else {
+            break;
+        };
+        if left.is_empty() {
+            break;
+        }
+        if is_known_browser(right) {
+            s = left;
+            stripped_browser = true;
+            continue;
+        }
+        if stripped_browser {
+            if let Some(trimmed) = strip_edge_multi_tab_tail(left) {
+                s = trimmed;
+                continue;
+            }
+            if is_browser_profile(right) {
+                s = left;
+                continue;
+            }
+        }
+        let right_norm = normalize_app_name(strip_trailing_private_tag(right));
+        if is_known_app(right) || (!app_norm.is_empty() && right_norm == app_norm) {
+            s = left;
+            continue;
+        }
+        break;
+    }
+
+    s = strip_trailing_private_tag(s);
+    if stripped_browser {
+        if let Some(trimmed) = strip_edge_multi_tab_tail(s) {
+            s = trimmed;
+        }
+    }
+    s
+}
+
+fn clean_window_title(title: &str, app: &str) -> String {
+    let title_clean = strip_invisible(title);
+    let title_trimmed = title_clean.trim();
+    let app_clean = strip_invisible(app);
+    let app_trimmed = app_clean.trim();
+    if title_trimmed.is_empty() {
+        return app_trimmed.to_string();
+    }
+    let stage1 = strip_leading_prefixes(title_trimmed);
+    let stage2 = strip_trailing_suffixes(stage1, app_trimmed);
+    let stage3 = strip_leading_prefixes(stage2).trim();
+    if stage3.is_empty() {
+        app_trimmed.to_string()
     } else {
-        short.into()
+        stage3.to_string()
     }
 }
 
@@ -172,7 +508,7 @@ impl Library {
         app: &str,
         timestamp: i64,
     ) -> Result<i64> {
-        let subject = safe_subject(if title.trim().is_empty() { app } else { title });
+        let subject = safe_subject(&clean_window_title(title, app));
         let image = DynamicImage::ImageRgba8(pixels.clone());
         let preview = encode(&image.thumbnail(240, 160), ImageFormat::Png)?;
         let mut temp = NamedTempFile::new_in(&self.root)?;
@@ -341,6 +677,106 @@ impl Library {
             ensure!(updated == 1, "선택한 캡처를 찾을 수 없습니다.");
         }
         Ok(tx.commit()?)
+    }
+
+    pub fn rename(&mut self, id: i64, new_stem: &str) -> Result<String> {
+        let trimmed = new_stem.trim();
+        let stem_input = trimmed
+            .len()
+            .checked_sub(4)
+            .filter(|&split| {
+                trimmed
+                    .get(split..)
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case(".png"))
+            })
+            .and_then(|split| trimmed.get(..split))
+            .map(str::trim)
+            .unwrap_or(trimmed);
+        let stem =
+            sanitize_filename_stem(stem_input, 60).context("사용할 수 있는 파일 이름을 입력하세요.")?;
+        let new_name = format!("{stem}.png");
+        let (current_name, archived, pending): (String, bool, String) = self
+            .db
+            .query_row(
+                "SELECT name, archived_at IS NOT NULL, pending FROM captures WHERE id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+            .context("이름을 변경할 캡처를 찾을 수 없습니다.")?;
+        ensure!(
+            pending.is_empty(),
+            "정리 중인 캡처입니다. 잠시 후 다시 시도하세요."
+        );
+        let old_path = self.capture_path(&current_name, archived);
+        ensure!(
+            fs::symlink_metadata(&old_path).is_ok_and(|m| m.is_file()),
+            "파일이 원래 위치에 없습니다."
+        );
+        if new_name == current_name {
+            return Ok(current_name);
+        }
+        let new_path = self.capture_path(&new_name, archived);
+        let other_path = self.capture_path(&new_name, !archived);
+        ensure!(
+            !other_path.try_exists()?,
+            "같은 이름의 캡처가 이미 있습니다."
+        );
+        let case_only = new_name.to_lowercase() == current_name.to_lowercase();
+        let duplicate: bool = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM captures WHERE name=?1 AND id!=?2)",
+            params![new_name, id],
+            |r| r.get(0),
+        )?;
+        ensure!(!duplicate, "같은 이름의 캡처가 이미 있습니다.");
+        if !case_only || cfg!(target_os = "linux") {
+            ensure!(!new_path.try_exists()?, "같은 이름의 캡처가 이미 있습니다.");
+        }
+        if case_only {
+            fs::rename(&old_path, &new_path).context("파일 이름을 변경할 수 없습니다.")?;
+            if let Err(err) = self
+                .db
+                .execute("UPDATE captures SET name=?2 WHERE id=?1", params![id, new_name])
+            {
+                let _ = fs::rename(&new_path, &old_path);
+                return Err(err.into());
+            }
+        } else {
+            match fs::hard_link(&old_path, &new_path) {
+                Ok(()) => {
+                    if let Err(err) = self
+                        .db
+                        .execute("UPDATE captures SET name=?2 WHERE id=?1", params![id, new_name])
+                    {
+                        let _ = fs::remove_file(&new_path);
+                        return Err(err.into());
+                    }
+                    if let Err(err) = fs::remove_file(&old_path) {
+                        let _ = self.db.execute(
+                            "UPDATE captures SET name=?2 WHERE id=?1",
+                            params![id, current_name],
+                        );
+                        let _ = fs::remove_file(&new_path);
+                        return Err(err.into());
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    bail!("같은 이름의 캡처가 이미 있습니다.");
+                }
+                Err(_) => {
+                    ensure!(!new_path.try_exists()?, "같은 이름의 캡처가 이미 있습니다.");
+                    fs::rename(&old_path, &new_path).context("파일 이름을 변경할 수 없습니다.")?;
+                    if let Err(err) = self
+                        .db
+                        .execute("UPDATE captures SET name=?2 WHERE id=?1", params![id, new_name])
+                    {
+                        let _ = fs::rename(&new_path, &old_path);
+                        return Err(err.into());
+                    }
+                }
+            }
+        }
+        Ok(new_name)
     }
 
     pub fn clean(&mut self, timestamp: i64) -> Result<Cleanup> {
@@ -723,5 +1159,162 @@ mod tests {
         assert_eq!(safe_subject("../NUL.report"), "_NUL.report");
         assert_eq!(safe_subject(" ..??.. "), "화면 캡처");
         assert!(safe_subject(&"화".repeat(200)).chars().count() <= 56);
+    }
+
+    #[test]
+    fn smart_title_cleans_browsers_apps_and_badges() {
+        let subject = |title, app| safe_subject(&clean_window_title(title, app));
+        assert_eq!(
+            subject("(3) Slack | general - Google Chrome", "Google Chrome"),
+            "Slack general"
+        );
+        assert_eq!(
+            subject("(3) Slack | general - Chrome", "Chrome"),
+            "Slack general"
+        );
+        assert_eq!(
+            subject(
+                "● main.rs - snap-context - Visual Studio Code",
+                "Code"
+            ),
+            "main.rs - snap-context"
+        );
+        assert_eq!(
+            subject("• 스프린트 회의록 - Notion - Arc", "Arc"),
+            "스프린트 회의록"
+        );
+        assert_eq!(
+            subject("결제 개편 시안 – Figma — Mozilla Firefox", "Firefox"),
+            "결제 개편 시안"
+        );
+        assert_eq!(
+            subject(
+                "쿠폰 오류 and 4 more pages - Work - Microsoft\u{200B} Edge",
+                "Microsoft Edge"
+            ),
+            "쿠폰 오류"
+        );
+        assert_eq!(
+            subject("결제 화면 외 2개 페이지 - 개인 - Microsoft Edge", "Microsoft Edge"),
+            "결제 화면"
+        );
+        assert_eq!(subject("[12] 메일함 - Safari", "Safari"), "메일함");
+        assert_eq!(subject("* notes.md - Cursor", "Cursor"), "notes.md");
+        assert_eq!(
+            subject("Custom Doc - MySpecialApp", "MySpecialApp.exe"),
+            "Custom Doc"
+        );
+        assert_eq!(subject("Google Chrome", "Google Chrome"), "Google Chrome");
+        assert_eq!(subject("", "Figma"), "Figma");
+        assert_eq!(subject("my-arc-project", "Arc"), "my-arc-project");
+        assert_eq!(
+            subject(
+                "app.rs - snap-context - Visual Studio Code - Insiders",
+                "Code - Insiders"
+            ),
+            "app.rs - snap-context"
+        );
+        assert_eq!(
+            subject("결제 시안 - Google Chrome (Incognito)", "Google Chrome"),
+            "결제 시안"
+        );
+        assert_eq!(
+            subject("İstanbul İstatistik - Google Chrome (Incognito)", "Google Chrome"),
+            "İstanbul İstatistik"
+        );
+    }
+
+    #[test]
+    fn rename_updates_file_and_db_in_recent_and_archive() {
+        let dir = tempdir().unwrap();
+        let mut lib = library(&dir);
+        let image = RgbaImage::from_pixel(3, 2, Rgba([1, 2, 3, 255]));
+        let recent_id = lib.save(&image, "demo", "Editor", 10).unwrap();
+        let archived_id = lib.save(&image, "old", "Editor", 0).unwrap();
+        assert!(sweep(&mut lib, DAY).changed);
+
+        let old_recent = lib.path(recent_id).unwrap();
+        assert_eq!(lib.rename(recent_id, "새 제목").unwrap(), "새 제목.png");
+        assert!(!old_recent.exists());
+        assert_eq!(
+            lib.path(recent_id).unwrap(),
+            lib.root.join("새 제목.png")
+        );
+        assert_eq!(
+            lib.list()
+                .unwrap()
+                .into_iter()
+                .find(|c| c.id == recent_id)
+                .unwrap()
+                .name,
+            "새 제목.png"
+        );
+
+        let old_archive = lib.path(archived_id).unwrap();
+        assert_eq!(
+            lib.rename(archived_id, "보관 제목.png").unwrap(),
+            "보관 제목.png"
+        );
+        assert!(!old_archive.exists());
+        assert_eq!(
+            lib.path(archived_id).unwrap(),
+            lib.root.join("Archive/보관 제목.png")
+        );
+        assert!(lib
+            .list()
+            .unwrap()
+            .into_iter()
+            .find(|c| c.id == archived_id)
+            .unwrap()
+            .archived_at
+            .is_some());
+
+        // No-op rename succeeds cleanly.
+        assert_eq!(lib.rename(recent_id, "새 제목").unwrap(), "새 제목.png");
+
+        // Case-only rename works on disk and in DB.
+        let case_id = lib.save(&image, "demo", "Editor", 20).unwrap();
+        assert_eq!(lib.rename(case_id, "Demo").unwrap(), "Demo.png");
+        assert_eq!(lib.path(case_id).unwrap(), lib.root.join("Demo.png"));
+
+        // Collisions (case-insensitive DB match, external files in root or Archive) fail safely.
+        assert!(lib.rename(case_id, "새 제목").is_err());
+        assert!(lib.rename(case_id, "보관 제목").is_err());
+        assert!(lib.rename(case_id, "DEMO").is_ok()); // same capture, different case
+        fs::write(lib.root.join("external.png"), b"keep").unwrap();
+        fs::write(lib.root.join("Archive/ext-arch.png"), b"keep-arch").unwrap();
+        assert!(lib.rename(case_id, "external").is_err());
+        assert!(lib.rename(case_id, "ext-arch").is_err());
+        assert_eq!(fs::read(lib.root.join("external.png")).unwrap(), b"keep");
+        assert_eq!(
+            fs::read(lib.root.join("Archive/ext-arch.png")).unwrap(),
+            b"keep-arch"
+        );
+        assert!(lib.path(case_id).is_ok());
+
+        // Invalid names fail cleanly.
+        assert!(lib.rename(case_id, "   ").is_err());
+        assert!(lib.rename(case_id, "???").is_err());
+        assert!(lib.rename(case_id, ".png").is_err());
+
+        // Pending captures cannot be renamed.
+        lib.db
+            .execute("UPDATE captures SET pending='move' WHERE id=?1", [case_id])
+            .unwrap();
+        assert!(lib.rename(case_id, "renamed-pending").is_err());
+        lib.db
+            .execute("UPDATE captures SET pending='' WHERE id=?1", [case_id])
+            .unwrap();
+
+        // Renaming into a numbered subject causes subsequent save to skip the occupied name.
+        assert_eq!(
+            lib.rename(case_id, "설계 일정 01").unwrap(),
+            "설계 일정 01.png"
+        );
+        let next_id = save(&mut lib, 30);
+        assert_eq!(
+            lib.path(next_id).unwrap(),
+            lib.root.join("설계 일정 02.png")
+        );
     }
 }
