@@ -4136,6 +4136,7 @@ dependencies = [
  "anyhow",
  "arboard",
  "blake3",
+ "cc",
  "drag",
  "gtk",
  "image",
@@ -4149,6 +4150,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tempfile",
  "trash",
+ "windows 0.62.2",
  "xcap",
 ]
 

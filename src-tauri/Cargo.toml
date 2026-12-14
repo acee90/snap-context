@@ -6,6 +6,7 @@ description = "Local screenshot history for Windows and macOS"
 build = "build.rs"
 
 [build-dependencies]
+cc = "1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
@@ -26,6 +27,18 @@ xcap = "0.9.11"
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 drag = "2.1"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = [
+  "Foundation",
+  "Foundation_Collections",
+  "Globalization",
+  "Graphics_Imaging",
+  "Media_Ocr",
+  "Storage_Streams",
+  "Win32_Foundation",
+  "Win32_System_WinRT",
+] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"

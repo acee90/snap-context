@@ -1,0 +1,83 @@
+#import <Foundation/Foundation.h>
+#import <Vision/Vision.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+void snap_ocr_macos_free(char *ptr) {
+    free(ptr);
+}
+
+int snap_ocr_macos_recognize(const uint8_t *png_bytes, size_t png_len, char **out_text, char **out_error) {
+    if (out_text) {
+        *out_text = NULL;
+    }
+    if (out_error) {
+        *out_error = NULL;
+    }
+    if (!png_bytes || png_len == 0) {
+        return 0;
+    }
+
+    @autoreleasepool {
+        NSData *data = [NSData dataWithBytesNoCopy:(void *)png_bytes length:png_len freeWhenDone:NO];
+        if (!data) {
+            if (out_error) {
+                *out_error = strdup("이미지 데이터를 읽을 수 없습니다.");
+            }
+            return 1;
+        }
+
+        VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithData:data options:@{}];
+        VNRecognizeTextRequest *request = [[VNRecognizeTextRequest alloc] init];
+        request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
+        request.usesLanguageCorrection = YES;
+
+        if (@available(macOS 13.0, *)) {
+            request.revision = VNRecognizeTextRequestRevision3;
+            request.automaticallyDetectsLanguage = YES;
+            request.recognitionLanguages = @[@"ko-KR", @"en-US"];
+        } else {
+            NSError *langError = nil;
+            NSArray<NSString *> *supported = [request supportedRecognitionLanguagesAndReturnError:&langError];
+            if (supported.count > 0) {
+                NSMutableArray<NSString *> *preferred = [NSMutableArray array];
+                for (NSString *lang in @[@"ko-KR", @"en-US"]) {
+                    if ([supported containsObject:lang]) {
+                        [preferred addObject:lang];
+                    }
+                }
+                if (preferred.count > 0) {
+                    request.recognitionLanguages = preferred;
+                }
+            }
+        }
+
+        NSError *error = nil;
+        BOOL ok = [handler performRequests:@[request] error:&error];
+        if (!ok) {
+            if (out_error) {
+                const char *msg = error.localizedDescription.UTF8String;
+                *out_error = strdup(msg ? msg : "Apple Vision OCR 실패");
+            }
+            return 1;
+        }
+
+        NSMutableArray<NSString *> *lines = [NSMutableArray array];
+        for (VNRecognizedTextObservation *obs in request.results) {
+            VNRecognizedText *top = [obs topCandidates:1].firstObject;
+            if (top.string.length > 0) {
+                [lines addObject:top.string];
+            }
+        }
+
+        if (lines.count > 0 && out_text) {
+            NSString *joined = [lines componentsJoinedByString:@"\n"];
+            const char *utf8 = joined.UTF8String;
+            if (utf8 && utf8[0] != '\0') {
+                *out_text = strdup(utf8);
+            }
+        }
+        return 0;
+    }
+}
