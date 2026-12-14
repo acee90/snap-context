@@ -1,0 +1,616 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import {
+    Scan,
+    Square,
+    ArrowUpRight,
+    Grid2x2,
+    Hash,
+    Undo2,
+    Redo2,
+    RotateCcw,
+    CopyPlus,
+    Check,
+    X,
+  } from '@lucide/svelte';
+  import { invoke, listen, type Capture } from './api';
+
+  type Tool = 'rect' | 'arrow' | 'mosaic' | 'number';
+  type ShapeAnnotation = {
+    type: 'rect' | 'arrow' | 'mosaic';
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    color: string;
+  };
+  type NumberAnnotation = {
+    type: 'number';
+    x: number;
+    y: number;
+    color: string;
+  };
+  type Annotation = ShapeAnnotation | NumberAnnotation;
+
+  const swatches = [
+    { value: '#dc2626', label: '빨강', key: '1' },
+    { value: '#254f82', label: '파랑', key: '2' },
+    { value: '#d97706', label: '주황', key: '3' },
+  ] as const;
+
+  let capture = $state<Capture | null>(null);
+  let ready = $state(false);
+  let loading = $state(false);
+  let saving = $state(false);
+  let error = $state('');
+  let tool = $state<Tool>('rect');
+  let color = $state<string>('#dc2626');
+  let annotations = $state<Annotation[]>([]);
+  let undone = $state<Annotation[]>([]);
+  let draft = $state<ShapeAnnotation | null>(null);
+  let canvas = $state<HTMLCanvasElement>();
+
+  let loadSeq = 0;
+  let activePointer: number | null = null;
+  let baseCanvas: HTMLCanvasElement | null = null;
+  let baseImageData: ImageData | null = null;
+
+  const nextStepNumber = $derived(
+    annotations.filter((item) => item.type === 'number').length + 1,
+  );
+
+  async function loadCapture(item: Capture) {
+    const seq = ++loadSeq;
+    capture = item;
+    ready = false;
+    loading = true;
+    error = '';
+    annotations = [];
+    undone = [];
+    draft = null;
+    activePointer = null;
+    baseImageData = null;
+    try {
+      const bytes = await invoke<ArrayBuffer>('preview_capture', { id: item.id });
+      if (seq !== loadSeq) return;
+      const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+      try {
+        const img = new Image();
+        img.src = url;
+        await img.decode();
+        if (seq !== loadSeq) return;
+        const w = img.naturalWidth;
+        const h = img.naturalHeight;
+        if (!baseCanvas) baseCanvas = document.createElement('canvas');
+        baseCanvas.width = w;
+        baseCanvas.height = h;
+        const bctx = baseCanvas.getContext('2d', { willReadFrequently: true });
+        if (!bctx) throw new Error('캔버스를 초기화할 수 없습니다.');
+        bctx.clearRect(0, 0, w, h);
+        bctx.drawImage(img, 0, 0);
+        baseImageData = bctx.getImageData(0, 0, w, h);
+        ready = true;
+        loading = false;
+        await tick();
+        if (seq !== loadSeq || !canvas) return;
+        canvas.width = w;
+        canvas.height = h;
+        draw();
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    } catch (e) {
+      if (seq === loadSeq) {
+        error = String(e);
+        loading = false;
+      }
+    }
+  }
+
+  function drawMosaicRegion(
+    ctx: CanvasRenderingContext2D,
+    item: ShapeAnnotation,
+    block: number,
+    isDraft: boolean,
+  ) {
+    if (!baseImageData) return;
+    const { width: imgW, height: imgH, data } = baseImageData;
+    const rx = Math.max(0, Math.floor(Math.min(item.x1, item.x2)));
+    const ry = Math.max(0, Math.floor(Math.min(item.y1, item.y2)));
+    const right = Math.min(imgW, Math.ceil(Math.max(item.x1, item.x2)));
+    const bottom = Math.min(imgH, Math.ceil(Math.max(item.y1, item.y2)));
+    const rw = right - rx;
+    const rh = bottom - ry;
+    if (rw < 2 || rh < 2) return;
+
+    const sampleStep = Math.max(1, Math.floor(block / 4));
+    for (let by = 0; by < rh; by += block) {
+      const bh = Math.min(block, rh - by);
+      for (let bx = 0; bx < rw; bx += block) {
+        const bw = Math.min(block, rw - bx);
+        let r = 0,
+          g = 0,
+          b = 0,
+          a = 0,
+          count = 0;
+        for (let py = by; py < by + bh; py += sampleStep) {
+          const rowOff = (ry + py) * imgW;
+          for (let px = bx; px < bx + bw; px += sampleStep) {
+            const idx = (rowOff + rx + px) * 4;
+            r += data[idx];
+            g += data[idx + 1];
+            b += data[idx + 2];
+            a += data[idx + 3];
+            count++;
+          }
+        }
+        ctx.fillStyle = `rgba(${Math.round(r / count)}, ${Math.round(g / count)}, ${Math.round(b / count)}, ${(a / count / 255).toFixed(3)})`;
+        ctx.fillRect(rx + bx, ry + by, bw, bh);
+      }
+    }
+
+    if (isDraft) {
+      ctx.save();
+      ctx.setLineDash([
+        Math.max(4, Math.round(block * 0.5)),
+        Math.max(3, Math.round(block * 0.35)),
+      ]);
+      ctx.strokeStyle = '#254f82';
+      ctx.lineWidth = Math.max(1.5, block * 0.15);
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.restore();
+    }
+  }
+
+  function drawVectorAnnotation(
+    ctx: CanvasRenderingContext2D,
+    item: Annotation,
+    scale: number,
+    numValue: number,
+  ) {
+    const strokeWidth = 3.5 * scale;
+    if (item.type === 'rect') {
+      const x = Math.min(item.x1, item.x2);
+      const y = Math.min(item.y1, item.y2);
+      const w = Math.abs(item.x2 - item.x1);
+      const h = Math.abs(item.y2 - item.y1);
+      if (w < 2 || h < 2) return;
+      ctx.save();
+      ctx.strokeStyle = item.color;
+      ctx.lineWidth = strokeWidth;
+      ctx.lineJoin = 'round';
+      ctx.strokeRect(x, y, w, h);
+      ctx.restore();
+      return;
+    }
+
+    if (item.type === 'arrow') {
+      const dx = item.x2 - item.x1;
+      const dy = item.y2 - item.y1;
+      const len = Math.hypot(dx, dy);
+      if (len < 4) return;
+      const angle = Math.atan2(dy, dx);
+      const head = Math.min(24 * scale, Math.max(12 * scale, len * 0.28));
+      ctx.save();
+      ctx.strokeStyle = item.color;
+      ctx.fillStyle = item.color;
+      ctx.lineWidth = strokeWidth;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(item.x1, item.y1);
+      ctx.lineTo(
+        item.x2 - Math.cos(angle) * (head * 0.55),
+        item.y2 - Math.sin(angle) * (head * 0.55),
+      );
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(item.x2, item.y2);
+      ctx.lineTo(
+        item.x2 - head * Math.cos(angle - Math.PI / 6),
+        item.y2 - head * Math.sin(angle - Math.PI / 6),
+      );
+      ctx.lineTo(
+        item.x2 - head * Math.cos(angle + Math.PI / 6),
+        item.y2 - head * Math.sin(angle + Math.PI / 6),
+      );
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+
+    if (item.type === 'number') {
+      const radius = Math.round(14 * scale);
+      ctx.save();
+      ctx.fillStyle = item.color;
+      ctx.beginPath();
+      ctx.arc(item.x, item.y, radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(2, 2.2 * scale);
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `700 ${Math.round(radius * 1.08)}px Inter, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(numValue), item.x, item.y + 0.5 * scale);
+      ctx.restore();
+    }
+  }
+
+  function draw() {
+    if (!canvas || !baseCanvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    const scale = Math.max(0.85, Math.min(3.0, Math.max(w, h) / 1050));
+    const mosaicBlock = Math.max(8, Math.round(11 * scale));
+
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(baseCanvas, 0, 0);
+
+    for (const item of annotations) {
+      if (item.type === 'mosaic') drawMosaicRegion(ctx, item, mosaicBlock, false);
+    }
+    if (draft?.type === 'mosaic') {
+      drawMosaicRegion(ctx, draft, mosaicBlock, true);
+    }
+
+    let step = 0;
+    for (const item of annotations) {
+      if (item.type === 'mosaic') continue;
+      if (item.type === 'number') step++;
+      drawVectorAnnotation(ctx, item, scale, step);
+    }
+    if (draft && draft.type !== 'mosaic') {
+      drawVectorAnnotation(ctx, draft, scale, step);
+    }
+  }
+
+  function canvasPoint(e: PointerEvent) {
+    const rect = canvas!.getBoundingClientRect();
+    const x = Math.max(
+      0,
+      Math.min(canvas!.width, ((e.clientX - rect.left) / Math.max(1, rect.width)) * canvas!.width),
+    );
+    const y = Math.max(
+      0,
+      Math.min(canvas!.height, ((e.clientY - rect.top) / Math.max(1, rect.height)) * canvas!.height),
+    );
+    return { x, y };
+  }
+
+  function onPointerDown(e: PointerEvent) {
+    if (!canvas || !capture || loading || saving || e.button !== 0 || !e.isPrimary) return;
+    const pt = canvasPoint(e);
+    if (tool === 'number') {
+      annotations = [...annotations, { type: 'number', x: pt.x, y: pt.y, color }];
+      undone = [];
+      draw();
+      return;
+    }
+    activePointer = e.pointerId;
+    canvas.setPointerCapture(e.pointerId);
+    draft = { type: tool, x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y, color };
+    draw();
+  }
+
+  function onPointerMove(e: PointerEvent) {
+    if (!draft || activePointer !== e.pointerId || !(e.buttons & 1) || !canvas) return;
+    const pt = canvasPoint(e);
+    draft.x2 = pt.x;
+    draft.y2 = pt.y;
+    draw();
+  }
+
+  function onPointerUp(e: PointerEvent) {
+    if (!draft || activePointer !== e.pointerId || !canvas) return;
+    if (canvas.hasPointerCapture(e.pointerId)) {
+      canvas.releasePointerCapture(e.pointerId);
+    }
+    const pt = canvasPoint(e);
+    draft.x2 = pt.x;
+    draft.y2 = pt.y;
+    const rect = canvas.getBoundingClientRect();
+    const minDist = 4 * (canvas.width / Math.max(1, rect.width));
+    if (Math.hypot(draft.x2 - draft.x1, draft.y2 - draft.y1) >= minDist) {
+      annotations = [...annotations, draft];
+      undone = [];
+    }
+    draft = null;
+    activePointer = null;
+    draw();
+  }
+
+  function onPointerCancel(e: PointerEvent) {
+    if (activePointer === e.pointerId) {
+      draft = null;
+      activePointer = null;
+      draw();
+    }
+  }
+
+  function undo() {
+    if (!annotations.length || saving) return;
+    const last = annotations[annotations.length - 1];
+    annotations = annotations.slice(0, -1);
+    undone = [...undone, last];
+    draw();
+  }
+
+  function redo() {
+    if (!undone.length || saving) return;
+    const next = undone[undone.length - 1];
+    undone = undone.slice(0, -1);
+    annotations = [...annotations, next];
+    draw();
+  }
+
+  function resetAll() {
+    if (!annotations.length || saving) return;
+    annotations = [];
+    undone = [];
+    draft = null;
+    draw();
+  }
+
+  async function close() {
+    if (saving) return;
+    draft = null;
+    activePointer = null;
+    await invoke('close_editor');
+  }
+
+  async function save(asCopy: boolean) {
+    if (!capture || !ready || saving || !canvas) return;
+    saving = true;
+    error = '';
+    try {
+      if (!asCopy && annotations.length === 0) {
+        await invoke('copy_capture', { id: capture.id });
+        await invoke('close_editor');
+        return;
+      }
+      draft = null;
+      draw();
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas!.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error('PNG 인코딩에 실패했습니다.'))),
+          'image/png',
+        );
+      });
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      await invoke<Capture>('save_annotated_capture', bytes, {
+        headers: {
+          'x-capture-id': String(capture.id),
+          'x-save-mode': asCopy ? 'copy' : 'overwrite',
+        },
+      });
+      await invoke('close_editor');
+    } catch (e) {
+      error = String(e);
+    } finally {
+      saving = false;
+    }
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (saving) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (draft) {
+        draft = null;
+        activePointer = null;
+        draw();
+      } else {
+        void close();
+      }
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      if (e.shiftKey) redo();
+      else undo();
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
+      e.preventDefault();
+      redo();
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      void save(e.shiftKey);
+      return;
+    }
+    if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      void save(e.shiftKey);
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const k = e.key.toLowerCase();
+    if (k === 'r') tool = 'rect';
+    else if (k === 'a') tool = 'arrow';
+    else if (k === 'm') tool = 'mosaic';
+    else if (k === 'n') tool = 'number';
+    else if (k === '1') color = swatches[0].value;
+    else if (k === '2') color = swatches[1].value;
+    else if (k === '3') color = swatches[2].value;
+  }
+
+  onMount(() => {
+    const sub = listen<Capture>('edit-capture', ({ payload }) => {
+      void loadCapture(payload);
+    });
+    void invoke<Capture | null>('current_edit_capture').then((item) => {
+      if (item) void loadCapture(item);
+    });
+    return () => {
+      void sub.then((off) => off());
+    };
+  });
+</script>
+
+<svelte:window onkeydown={onKey} />
+<main class="shell editor-shell">
+  <header class="titlebar" data-tauri-drag-region>
+    <div class="editor-title-meta" data-tauri-drag-region>
+      <span class="wordmark" data-tauri-drag-region>
+        <span class="brand-icon"><Scan size={20} strokeWidth={2.3} /></span>
+        <span class="editor-filename" title={capture?.name ?? '빠른 주석'}>
+          {capture?.name ?? '빠른 주석'}
+        </span>
+      </span>
+      {#if capture}
+        <span class="editor-pill">{capture.width} × {capture.height}</span>
+      {/if}
+      {#if annotations.length > 0}
+        <span class="editor-pill accent">{annotations.length}개 주석</span>
+      {/if}
+    </div>
+    <div class="window-actions">
+      <button
+        class="icon"
+        title="닫기 (Esc)"
+        aria-label="편집기 닫기"
+        disabled={saving}
+        onclick={() => void close()}><X size={17} /></button
+      >
+    </div>
+  </header>
+
+  <div class="editor-stage">
+    {#if loading}
+      <p class="editor-status" role="status">캡처를 불러오는 중…</p>
+    {:else if error && !ready}
+      <p class="editor-status editor-error" role="status">{error}</p>
+    {:else if !capture}
+      <p class="editor-status" role="status">편집할 캡처를 선택하세요.</p>
+    {/if}
+    <canvas
+      bind:this={canvas}
+      class="editor-canvas"
+      class:hidden={!ready || loading}
+      class:stamp-cursor={tool === 'number'}
+      onpointerdown={onPointerDown}
+      onpointermove={onPointerMove}
+      onpointerup={onPointerUp}
+      onpointercancel={onPointerCancel}
+    ></canvas>
+  </div>
+
+  {#if error && ready}
+    <div class="notice" role="status">
+      <span>{error}</span>
+      <button class="icon small" aria-label="알림 닫기" onclick={() => (error = '')}>
+        <X size={13} />
+      </button>
+    </div>
+  {/if}
+
+  <footer class="editor-toolbar">
+    <div class="editor-tool-group" role="group" aria-label="주석 도구">
+      <button
+        class="editor-tool-btn"
+        class:active={tool === 'rect'}
+        aria-pressed={tool === 'rect'}
+        title="사각형 (R)"
+        onclick={() => (tool = 'rect')}
+      >
+        <Square size={15} /><span>사각형</span><kbd>R</kbd>
+      </button>
+      <button
+        class="editor-tool-btn"
+        class:active={tool === 'arrow'}
+        aria-pressed={tool === 'arrow'}
+        title="화살표 (A)"
+        onclick={() => (tool = 'arrow')}
+      >
+        <ArrowUpRight size={15} /><span>화살표</span><kbd>A</kbd>
+      </button>
+      <button
+        class="editor-tool-btn"
+        class:active={tool === 'mosaic'}
+        aria-pressed={tool === 'mosaic'}
+        title="모자이크 (M)"
+        onclick={() => (tool = 'mosaic')}
+      >
+        <Grid2x2 size={15} /><span>모자이크</span><kbd>M</kbd>
+      </button>
+      <button
+        class="editor-tool-btn"
+        class:active={tool === 'number'}
+        aria-pressed={tool === 'number'}
+        title="번호 스탬프 (N)"
+        onclick={() => (tool = 'number')}
+      >
+        <Hash size={15} /><span>번호 #{nextStepNumber}</span><kbd>N</kbd>
+      </button>
+    </div>
+
+    <div class="editor-divider" aria-hidden="true"></div>
+
+    <div class="editor-color-group" role="group" aria-label="주석 색상">
+      {#each swatches as swatch (swatch.value)}
+        <button
+          class="editor-swatch"
+          class:active={color === swatch.value}
+          style:background={swatch.value}
+          aria-label={`${swatch.label} (${swatch.key})`}
+          aria-pressed={color === swatch.value}
+          title={`${swatch.label} (${swatch.key})`}
+          onclick={() => (color = swatch.value)}
+        ></button>
+      {/each}
+    </div>
+
+    <div class="editor-divider" aria-hidden="true"></div>
+
+    <div class="editor-tool-group">
+      <button
+        class="icon"
+        title="실행 취소 (Ctrl+Z)"
+        aria-label="실행 취소"
+        disabled={!annotations.length || saving}
+        onclick={undo}><Undo2 size={15} /></button
+      >
+      <button
+        class="icon"
+        title="다시 실행 (Ctrl+Shift+Z)"
+        aria-label="다시 실행"
+        disabled={!undone.length || saving}
+        onclick={redo}><Redo2 size={15} /></button
+      >
+      <button
+        class="icon"
+        title="주석 초기화"
+        aria-label="주석 초기화"
+        disabled={!annotations.length || saving}
+        onclick={resetAll}><RotateCcw size={15} /></button
+      >
+    </div>
+
+    <div class="editor-actions">
+      <button
+        class="quiet editor-copy-btn"
+        disabled={!capture || !ready || saving}
+        title="사본으로 저장 및 복사 (Shift+Enter)"
+        onclick={() => void save(true)}
+      >
+        <CopyPlus size={14} /><span>사본 저장</span>
+      </button>
+      <button
+        class="primary"
+        disabled={!capture || !ready || saving}
+        title="덮어쓰기 저장 및 복사 (Enter)"
+        onclick={() => void save(false)}
+      >
+        <Check size={15} /><span>{saving ? '저장 중' : '복사 · 저장'}</span>
+      </button>
+    </div>
+  </footer>
+</main>

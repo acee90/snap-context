@@ -15,6 +15,7 @@
     Bookmark,
     BookmarkCheck,
     Pencil,
+    PenLine,
     Trash2,
     Grip,
     ChevronRight,
@@ -514,6 +515,11 @@
       cancelRename(true);
     }
   }
+  function openEditor(item: Capture) {
+    closePreview();
+    closeContextMenu(false);
+    void run(() => invoke('open_editor', { captureId: item.id }));
+  }
   function captureAt(target: Element) {
     const id = Number(target.closest<HTMLElement>('[data-capture-id]')?.dataset.captureId);
     return shots.find((item) => item.id === id);
@@ -523,6 +529,16 @@
       if (e.key === 'Escape' || e.key === ' ') {
         e.preventDefault();
         if (!e.repeat) closePreview();
+      } else if (
+        !e.repeat &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === 'e'
+      ) {
+        e.preventDefault();
+        openEditor(preview.item);
       }
       return;
     }
@@ -579,6 +595,23 @@
       if (item) {
         e.preventDefault();
         void startRename(item);
+      }
+      return;
+    }
+    if (
+      e.key.toLowerCase() === 'e' &&
+      !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
+      !marquee && !gesture?.dragged
+    ) {
+      const item =
+        selection.length === 1
+          ? shots.find((s) => s.id === selection[0])
+          : selection.length === 0 && e.target instanceof Element
+            ? captureAt(e.target)
+            : undefined;
+      if (item) {
+        e.preventDefault();
+        openEditor(item);
       }
       return;
     }
@@ -788,9 +821,9 @@
                     <div class="image-wrap">
                       <button
                         class="thumb"
-                        title="클릭해 복사 · 두 번 클릭해 기본 앱에서 열기 · Space로 미리보기 · F2로 이름 변경 · 끌어 첨부"
+                        title="클릭해 복사 · 두 번 클릭해 기본 앱에서 열기 · Space로 미리보기 · E로 주석 편집 · F2로 이름 변경 · 끌어 첨부"
                         aria-label={item.name + ' 복사'}
-                        aria-keyshortcuts="Space F2"
+                        aria-keyshortcuts="Space E F2"
                         onpointerdown={(e) => startFileGesture(e, item.id)}
                         onpointermove={moveFileGesture}
                         onpointerup={endFileGesture}
@@ -804,7 +837,7 @@
                           skipClick = false;
                         }}
                       >
-                        <Thumbnail id={item.id} />
+                        <Thumbnail id={item.id} version={item.digest} />
                       </button>
                       <button
                         class="check"
@@ -938,6 +971,10 @@
       {#if selection.length === 1}
         <button role="menuitem" tabindex="-1" onclick={() => {
           const target = shots.find((s) => s.id === selection[0]);
+          if (target) openEditor(target);
+        }}><PenLine size={14} /><span>주석 편집</span><kbd class="menu-kbd">E</kbd></button>
+        <button role="menuitem" tabindex="-1" onclick={() => {
+          const target = shots.find((s) => s.id === selection[0]);
           closeContextMenu(false);
           if (target) void startRename(target);
         }}><Pencil size={14} /><span>이름 변경</span><kbd class="menu-kbd">F2</kbd></button>
@@ -971,9 +1008,19 @@
       <div class="capture-preview-panel">
         <header class="capture-preview-header">
           <strong title={preview.item.name}>{preview.item.name}</strong>
-          <button class="icon" aria-label="미리보기 닫기" title="닫기 (Esc)" onclick={closePreview}>
-            <X size={16} />
-          </button>
+          <div class="preview-header-actions">
+            <button
+              class="preview-edit-btn"
+              title="빠른 주석 편집 (E)"
+              aria-label="주석 편집"
+              onclick={() => preview && openEditor(preview.item)}
+            >
+              <PenLine size={14} /><span>주석 편집</span><kbd>E</kbd>
+            </button>
+            <button class="icon" aria-label="미리보기 닫기" title="닫기 (Esc)" onclick={closePreview}>
+              <X size={16} />
+            </button>
+          </div>
         </header>
         <div class="capture-preview-image">
           {#if preview.error}

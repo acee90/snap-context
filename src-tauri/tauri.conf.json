@@ -56,6 +56,20 @@
         "skipTaskbar": true,
         "visible": false,
         "visibleOnAllWorkspaces": true
+      },
+      {
+        "label": "editor",
+        "create": false,
+        "url": "index.html?view=editor",
+        "title": "SnapContext 빠른 주석",
+        "acceptFirstMouse": true,
+        "width": 860,
+        "height": 620,
+        "minWidth": 580,
+        "minHeight": 420,
+        "decorations": false,
+        "visible": false,
+        "dragDropEnabled": false
       }
     ],
     "security": {

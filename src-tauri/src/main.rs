@@ -82,6 +82,8 @@ struct Desktop {
     sequence: AtomicU64,
     clipboard: Mutex<Option<Clipboard>>,
     toast: Mutex<Option<Toast>>,
+    toast_hover: Mutex<(bool, u64)>,
+    editing: Mutex<Option<Capture>>,
     dragging: Mutex<Option<sharing::ActiveDrag>>,
 }
 
@@ -119,6 +121,17 @@ fn corner_with_size(w: &WebviewWindow, m: &tauri::Monitor, size: PhysicalSize<u3
             area.position.y + area.size.height.saturating_sub(size.height + pad) as i32,
         ),
     )
+}
+
+fn center_on_monitor(w: &WebviewWindow, m: &tauri::Monitor) -> Result<()> {
+    let size = w
+        .outer_size()?
+        .to_logical::<f64>(w.scale_factor()?)
+        .to_physical::<u32>(m.scale_factor());
+    let area = m.work_area();
+    let x = area.position.x + (area.size.width.saturating_sub(size.width) / 2) as i32;
+    let y = area.position.y + (area.size.height.saturating_sub(size.height) / 2) as i32;
+    locate(w, m, PhysicalPosition::new(x, y))
 }
 
 fn window_config<'a>(
@@ -246,9 +259,15 @@ fn begin(app: &AppHandle) -> Result<()> {
             }
             dismiss_toast(app, None)?;
             main.hide()?;
+            if let Some(editor) = app.get_webview_window("editor") {
+                let _ = editor.hide();
+            }
         }
-        // A synchronous window query lets the event loop process both queued hide requests first.
+        // A synchronous window query lets the event loop process queued hide requests first.
         main.is_visible()?;
+        if let Some(editor) = app.get_webview_window("editor") {
+            let _ = editor.is_visible();
+        }
         if !matches!(*state.stage.lock(), Stage::Loading(t) if t == token) {
             return Ok(());
         }
@@ -333,12 +352,13 @@ fn copy_pixels(state: &Desktop, pixels: &image::RgbaImage) -> Result<()> {
 }
 
 fn preview_size(width: u32, height: u32) -> LogicalSize<u32> {
-    // Fit the full image inside 176 × 112 points, with a three-point frame on each side.
-    let scale = (176.0 / f64::from(width.max(1)))
-        .min(112.0 / f64::from(height.max(1)))
+    // Fit the full image inside 196 × 126 points while leaving room for the hover edit pill.
+    let scale = (196.0 / f64::from(width.max(1)))
+        .min(126.0 / f64::from(height.max(1)))
         .min(1.0);
-    let edge = |v: u32| (f64::from(v) * scale).round().max(24.0) as u32 + 6;
-    LogicalSize::new(edge(width), edge(height))
+    let w = (f64::from(width) * scale).round().max(116.0) as u32 + 6;
+    let h = (f64::from(height) * scale).round().max(68.0) as u32 + 6;
+    LogicalSize::new(w, h)
 }
 
 fn dismiss_toast(app: &AppHandle, expected_id: Option<i64>) -> Result<()> {
@@ -346,9 +366,38 @@ fn dismiss_toast(app: &AppHandle, expected_id: Option<i64>) -> Result<()> {
     let mut pending = state.toast.lock();
     if expected_id.is_none_or(|id| pending.as_ref().is_some_and(|t| t.id == id)) {
         pending.take();
+        let mut hover = state.toast_hover.lock();
+        hover.0 = false;
+        hover.1 = hover.1.wrapping_add(1);
         window(app, "toast")?.hide()?;
     }
     Ok(())
+}
+
+fn schedule_toast_dismiss(app: &AppHandle, id: i64, delay: Duration) {
+    let target_gen = {
+        let state = app.state::<Desktop>();
+        let mut hover = state.toast_hover.lock();
+        hover.1 = hover.1.wrapping_add(1);
+        hover.1
+    };
+    let handle = app.clone();
+    thread::spawn(move || {
+        thread::sleep(delay);
+        let app_ref = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            let state = app_ref.state::<Desktop>();
+            let (hovered, gen) = *state.toast_hover.lock();
+            let dragging_toast = state
+                .dragging
+                .lock()
+                .as_ref()
+                .and_then(|drag| drag.toast_id);
+            if !hovered && gen == target_gen && dragging_toast != Some(id) {
+                let _ = dismiss_toast(&app_ref, Some(id));
+            }
+        });
+    });
 }
 
 fn queue_toast(app: &AppHandle, info: Toast) -> Result<()> {
@@ -380,22 +429,26 @@ fn present_toast(app: AppHandle, id: i64) -> Ui<()> {
     toast.show()?;
     // Some window managers choose their own position when mapping a window for the first time.
     corner_with_size(&toast, &info.monitor, physical)?;
+    state.toast_hover.lock().0 = false;
     drop(pending);
-    thread::spawn(move || {
-        thread::sleep(Duration::from_secs(5));
-        let handle = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            let state = handle.state::<Desktop>();
-            let dragging_toast = state
-                .dragging
-                .lock()
-                .as_ref()
-                .and_then(|drag| drag.toast_id);
-            if dragging_toast != Some(id) {
-                let _ = dismiss_toast(&handle, Some(id));
-            }
-        });
-    });
+    schedule_toast_dismiss(&app, id, Duration::from_secs(5));
+    Ok(())
+}
+
+#[tauri::command]
+fn set_toast_hover(app: AppHandle, id: i64, hovered: bool) -> Ui<()> {
+    let state = app.state::<Desktop>();
+    if !state.toast.lock().as_ref().is_some_and(|t| t.id == id) {
+        return Ok(());
+    }
+    if hovered {
+        let mut hover = state.toast_hover.lock();
+        hover.0 = true;
+        hover.1 = hover.1.wrapping_add(1);
+    } else {
+        state.toast_hover.lock().0 = false;
+        schedule_toast_dismiss(&app, id, Duration::from_millis(2500));
+    }
     Ok(())
 }
 
@@ -664,6 +717,111 @@ async fn rename_capture(app: AppHandle, id: i64, name: String) -> Ui<String> {
 }
 
 #[tauri::command]
+fn open_editor(app: AppHandle, capture_id: i64) -> Ui<()> {
+    let state = app.state::<Desktop>();
+    let capture = state.library.lock().get(capture_id)?;
+    cancel(&app, None)?;
+    dismiss_toast(&app, None)?;
+    *state.editing.lock() = Some(capture.clone());
+    let w = match app.get_webview_window("editor") {
+        Some(existing) => existing,
+        None => WebviewWindowBuilder::from_config(&app, window_config(&app, "editor")?)?.build()?,
+    };
+    let monitor = capture::pointer_monitor(&app)?;
+    center_on_monitor(&w, &monitor)?;
+    w.show()?;
+    center_on_monitor(&w, &monitor)?;
+    w.set_focus()?;
+    app.emit_to("editor", "edit-capture", capture)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn current_edit_capture(state: State<Desktop>) -> Option<Capture> {
+    state.editing.lock().clone()
+}
+
+#[tauri::command]
+fn close_editor(app: AppHandle) -> Ui<()> {
+    *app.state::<Desktop>().editing.lock() = None;
+    if let Some(w) = app.get_webview_window("editor") {
+        w.hide()?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn save_annotated_capture(app: AppHandle, request: tauri::ipc::Request<'_>) -> Ui<Capture> {
+    let id: i64 = request
+        .headers()
+        .get("x-capture-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse().ok())
+        .context("편집할 캡처 ID가 잘못되었습니다.")?;
+    let as_copy = request
+        .headers()
+        .get("x-save-mode")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|s| s == "copy");
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err(anyhow!("이미지 데이터가 비어 있습니다.").into());
+    };
+    let png_bytes = bytes.to_vec();
+    let (saved, clipboard_err) = tauri::async_runtime::spawn_blocking({
+        let app = app.clone();
+        move || -> Result<(Capture, Option<String>)> {
+            ensure!(!png_bytes.is_empty(), "이미지 데이터가 비어 있습니다.");
+            let state = app.state::<Desktop>();
+            let drag = state.dragging.lock();
+            if drag.is_some() {
+                return Err(anyhow!("파일을 끌어 놓은 뒤 다시 저장하세요."));
+            }
+            let image = image::load_from_memory_with_format(&png_bytes, image::ImageFormat::Png)
+                .context("편집한 이미지를 읽을 수 없습니다.")?;
+            ensure!(
+                image.width() > 0 && image.height() > 0,
+                "이미지 크기가 올바르지 않습니다."
+            );
+            let saved = {
+                let mut library = state.library.lock();
+                if as_copy {
+                    library.save_copy(id, &png_bytes, &image, now())?
+                } else {
+                    library.overwrite(id, &png_bytes, &image)?
+                }
+            };
+            drop(drag);
+            if let Some(toast) = state.toast.lock().as_mut() {
+                if toast.id == saved.id {
+                    toast.name.clone_from(&saved.name);
+                }
+            }
+            let clipboard_err = copy_pixels(&state, &image.to_rgba8())
+                .err()
+                .map(|e| e.to_string());
+            Ok((saved, clipboard_err))
+        }
+    })
+    .await??;
+    if as_copy {
+        cleanup(&app)?;
+    }
+    app.emit_to("main", "library-changed", ())?;
+    if let Some(e) = clipboard_err {
+        notice(
+            &app,
+            format!("편집한 PNG를 저장했습니다. 클립보드 복사 실패 · {e}"),
+        );
+    } else {
+        notice(
+            &app,
+            format!("'{}' 저장 및 클립보드에 복사했어요.", saved.name),
+        );
+    }
+    Ok(saved)
+}
+
+#[tauri::command]
 async fn delete_captures(app: AppHandle, ids: Vec<i64>) -> Ui<()> {
     let result = {
         let state = app.state::<Desktop>();
@@ -796,6 +954,8 @@ fn main() {
                 sequence: AtomicU64::new(0),
                 clipboard: Mutex::new(None),
                 toast: Mutex::new(None),
+                toast_hover: Mutex::new((false, 0)),
+                editing: Mutex::new(None),
                 dragging: Mutex::new(None),
             });
             shortcuts::initial(app.handle());
@@ -833,6 +993,9 @@ fn main() {
                 if w.label() == CAPTURE_WINDOW || w.label().starts_with(CAPTURE_WINDOW_PREFIX) {
                     let _ = cancel(w.app_handle(), None);
                 } else {
+                    if w.label() == "editor" {
+                        *w.app_handle().state::<Desktop>().editing.lock() = None;
+                    }
                     let _ = w.hide();
                 }
             }
@@ -850,6 +1013,7 @@ fn main() {
             hide_history,
             last_toast,
             present_toast,
+            set_toast_hover,
             list_captures,
             thumbnail,
             preview_capture,
@@ -857,6 +1021,10 @@ fn main() {
             copy_capture,
             set_capture_kept,
             rename_capture,
+            open_editor,
+            current_edit_capture,
+            close_editor,
+            save_annotated_capture,
             delete_captures,
             open_folder,
             drag_files,
