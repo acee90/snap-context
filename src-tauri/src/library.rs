@@ -3,7 +3,7 @@ use image::{DynamicImage, ImageFormat, RgbaImage};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::{self, Cursor, Write},
     path::{Path, PathBuf},
@@ -34,11 +34,32 @@ pub struct Capture {
     pub width: u32,
     pub height: u32,
     pub digest: String,
+    pub ocr_status: String,
+    pub has_ocr_text: bool,
 }
 
 struct Entry {
     item: Capture,
     pending: String,
+}
+
+fn entry_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
+    Ok(Entry {
+        item: Capture {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            app: r.get(2)?,
+            created_at: r.get(3)?,
+            archived_at: r.get(4)?,
+            delete_at: r.get(5)?,
+            width: r.get(6)?,
+            height: r.get(7)?,
+            digest: r.get(8)?,
+            ocr_status: r.get(10)?,
+            has_ocr_text: r.get(11)?,
+        },
+        pending: r.get(9)?,
+    })
 }
 
 pub struct Library {
@@ -454,6 +475,69 @@ fn verify(path: &Path, digest: &str) -> Result<()> {
     Ok(())
 }
 
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn contains_all_terms(haystack: &str, terms: &[&str]) -> bool {
+    let lower = haystack.to_lowercase();
+    terms
+        .iter()
+        .all(|term| lower.contains(&term.to_lowercase()))
+}
+
+fn make_ocr_snippet(text: &str, terms: &[&str]) -> String {
+    let collapsed = collapse_whitespace(text);
+    let chars: Vec<char> = collapsed.chars().collect();
+    if chars.is_empty() {
+        return String::new();
+    }
+    let mut lower_chars = Vec::with_capacity(chars.len());
+    let mut orig_idx_for_lower = Vec::with_capacity(chars.len());
+    for (idx, &ch) in chars.iter().enumerate() {
+        for lc in ch.to_lowercase() {
+            lower_chars.push(lc);
+            orig_idx_for_lower.push(idx);
+        }
+    }
+    let mut match_char_idx = None;
+    for term in terms {
+        let needle: Vec<char> = term.to_lowercase().chars().collect();
+        if needle.is_empty() || needle.len() > lower_chars.len() {
+            continue;
+        }
+        if let Some(pos) = lower_chars
+            .windows(needle.len())
+            .position(|window| window == needle.as_slice())
+        {
+            let mapped = orig_idx_for_lower[pos];
+            match_char_idx = Some(match_char_idx.map_or(mapped, |prev: usize| prev.min(mapped)));
+        }
+    }
+    let anchor = match_char_idx.unwrap_or(0);
+    const BEFORE: usize = 16;
+    const WINDOW: usize = 60;
+    let max_end = chars.len();
+    let start = anchor.saturating_sub(BEFORE);
+    let end = (start + WINDOW).min(max_end);
+    let start = if end == max_end {
+        end.saturating_sub(WINDOW)
+    } else {
+        start
+    };
+    let mut snippet = String::new();
+    if start > 0 {
+        snippet.push('…');
+    }
+    for &ch in &chars[start..end] {
+        snippet.push(ch);
+    }
+    if end < max_end {
+        snippet.push('…');
+    }
+    snippet
+}
+
 impl Library {
     pub fn open(root: PathBuf, data: &Path) -> Result<Self> {
         fs::create_dir_all(root.join("Archive"))?;
@@ -476,6 +560,41 @@ impl Library {
             // Give captures from earlier versions a full retention period after upgrading.
             tx.execute("UPDATE captures SET delete_at=?1", [now() + RETENTION])?;
             tx.pragma_update(None, "user_version", 1)?;
+            tx.commit()?;
+        }
+        let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 2 {
+            let tx = db.transaction()?;
+            let existing_columns: HashSet<String> = {
+                let mut stmt = tx.prepare("PRAGMA table_info(captures)")?;
+                let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
+                rows.collect::<rusqlite::Result<HashSet<_>>>()?
+            };
+            if !existing_columns.contains("ocr_text") {
+                tx.execute(
+                    "ALTER TABLE captures ADD COLUMN ocr_text TEXT NOT NULL DEFAULT ''",
+                    [],
+                )?;
+            }
+            if !existing_columns.contains("ocr_status") {
+                tx.execute(
+                    "ALTER TABLE captures ADD COLUMN ocr_status TEXT NOT NULL DEFAULT 'pending'",
+                    [],
+                )?;
+            }
+            tx.execute_batch(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS captures_fts USING fts5(
+                   text,
+                   tokenize='trigram'
+                 );
+                 CREATE TRIGGER IF NOT EXISTS captures_ad AFTER DELETE ON captures BEGIN
+                   DELETE FROM captures_fts WHERE rowid = OLD.id;
+                 END;
+                 DELETE FROM captures_fts;
+                 INSERT INTO captures_fts(rowid, text)
+                   SELECT id, ocr_text FROM captures WHERE ocr_text != '';",
+            )?;
+            tx.pragma_update(None, "user_version", 2)?;
             tx.commit()?;
         }
         Ok(Self { db, root })
@@ -592,26 +711,11 @@ impl Library {
 
     fn entries(&self) -> Result<Vec<Entry>> {
         let mut query = self.db.prepare(
-            "SELECT id,name,app,created_at,archived_at,delete_at,width,height,digest,pending
-                                         FROM captures ORDER BY created_at DESC,id DESC",
+            "SELECT id,name,app,created_at,archived_at,delete_at,width,height,digest,pending,ocr_status,ocr_text!=''
+             FROM captures ORDER BY created_at DESC,id DESC",
         )?;
         let entries = query
-            .query_map([], |r| {
-                Ok(Entry {
-                    item: Capture {
-                        id: r.get(0)?,
-                        name: r.get(1)?,
-                        app: r.get(2)?,
-                        created_at: r.get(3)?,
-                        archived_at: r.get(4)?,
-                        delete_at: r.get(5)?,
-                        width: r.get(6)?,
-                        height: r.get(7)?,
-                        digest: r.get(8)?,
-                    },
-                    pending: r.get(9)?,
-                })
-            })?
+            .query_map([], entry_from_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(entries)
     }
@@ -620,25 +724,10 @@ impl Library {
         let entry = self
             .db
             .query_row(
-                "SELECT id,name,app,created_at,archived_at,delete_at,width,height,digest,pending
+                "SELECT id,name,app,created_at,archived_at,delete_at,width,height,digest,pending,ocr_status,ocr_text!=''
                  FROM captures WHERE id=?1 AND pending!='save'",
                 [id],
-                |r| {
-                    Ok(Entry {
-                        item: Capture {
-                            id: r.get(0)?,
-                            name: r.get(1)?,
-                            app: r.get(2)?,
-                            created_at: r.get(3)?,
-                            archived_at: r.get(4)?,
-                            delete_at: r.get(5)?,
-                            width: r.get(6)?,
-                            height: r.get(7)?,
-                            digest: r.get(8)?,
-                        },
-                        pending: r.get(9)?,
-                    })
-                },
+                entry_from_row,
             )
             .optional()?
             .context("캡처를 찾을 수 없습니다.")?;
@@ -647,6 +736,131 @@ impl Library {
             "파일이 원래 위치에 없습니다."
         );
         Ok(entry.item)
+    }
+
+    pub fn ocr_state(&self, id: i64) -> Result<(String, String, String)> {
+        self.db
+            .query_row(
+                "SELECT ocr_status, ocr_text, digest FROM captures WHERE id=?1 AND pending!='save'",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+            .context("캡처를 찾을 수 없습니다.")
+    }
+
+    pub fn ocr_target(&self, id: i64) -> Result<(PathBuf, String)> {
+        let (name, archived, digest): (String, bool, String) = self
+            .db
+            .query_row(
+                "SELECT name, archived_at IS NOT NULL, digest FROM captures WHERE id=?1 AND pending!='save'",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+            .context("캡처를 찾을 수 없습니다.")?;
+        let path = self.capture_path(&name, archived);
+        ensure!(path.is_file(), "파일이 원래 위치에 없습니다.");
+        Ok((path, digest))
+    }
+
+    pub fn set_ocr_result(
+        &mut self,
+        id: i64,
+        expected_digest: &str,
+        status: &str,
+        text: &str,
+    ) -> Result<bool> {
+        let tx = self.db.transaction()?;
+        let current_digest: Option<String> = tx
+            .query_row(
+                "SELECT digest FROM captures WHERE id=?1 AND pending!='save'",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if current_digest.as_deref() != Some(expected_digest) {
+            return Ok(false);
+        }
+        let updated = tx.execute(
+            "UPDATE captures SET ocr_status=?2, ocr_text=?3 WHERE id=?1 AND digest=?4 AND pending!='save'",
+            params![id, status, text, expected_digest],
+        )?;
+        if updated == 0 {
+            return Ok(false);
+        }
+        tx.execute("DELETE FROM captures_fts WHERE rowid=?1", [id])?;
+        if !text.is_empty() {
+            tx.execute(
+                "INSERT INTO captures_fts(rowid, text) VALUES(?1, ?2)",
+                params![id, text],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn pending_ocr_ids(&self, limit: usize) -> Result<Vec<i64>> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mut stmt = self.db.prepare(
+            "SELECT id FROM captures WHERE pending='' AND ocr_status='pending'
+             ORDER BY created_at DESC, id DESC LIMIT ?1",
+        )?;
+        let ids = stmt
+            .query_map([limit], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
+        Ok(ids)
+    }
+
+    pub fn search_ocr(&self, query: &str) -> Result<HashMap<i64, String>> {
+        let terms: Vec<&str> = query
+            .split_whitespace()
+            .filter(|t| !t.is_empty())
+            .take(8)
+            .collect();
+        if terms.is_empty() {
+            return Ok(HashMap::new());
+        }
+
+        let trigram_terms: Vec<&str> = terms
+            .iter()
+            .copied()
+            .filter(|t| t.chars().count() >= 3)
+            .collect();
+
+        let candidates: Vec<(i64, String)> = if !trigram_terms.is_empty() {
+            let fts_query = trigram_terms
+                .iter()
+                .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut stmt = self.db.prepare(
+                "SELECT c.id, c.ocr_text
+                 FROM captures_fts f
+                 JOIN captures c ON c.id = f.rowid
+                 WHERE captures_fts MATCH ?1 AND c.pending != 'save'",
+            )?;
+            let rows = stmt
+                .query_map([fts_query], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        } else {
+            let mut stmt = self.db.prepare(
+                "SELECT id, ocr_text FROM captures WHERE pending != 'save' AND ocr_text != ''",
+            )?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+
+        let mut matches = HashMap::new();
+        for (id, ocr_text) in candidates {
+            if contains_all_terms(&ocr_text, &terms) {
+                matches.insert(id, make_ocr_snippet(&ocr_text, &terms));
+            }
+        }
+        Ok(matches)
     }
 
     pub fn overwrite(&mut self, id: i64, png_bytes: &[u8], image: &DynamicImage) -> Result<Capture> {
@@ -694,10 +908,15 @@ impl Library {
         temp.persist(&target_path)
             .map_err(|e| e.error)
             .context("편집한 캡처를 저장할 수 없습니다.")?;
-        self.db.execute(
-            "UPDATE captures SET width=?2, height=?3, thumb=?4, digest=?5 WHERE id=?1",
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "UPDATE captures
+             SET width=?2, height=?3, thumb=?4, digest=?5, ocr_text='', ocr_status='pending'
+             WHERE id=?1",
             params![id, image.width(), image.height(), thumb, digest],
         )?;
+        tx.execute("DELETE FROM captures_fts WHERE rowid=?1", [id])?;
+        tx.commit()?;
         Ok(Capture {
             id,
             name,
@@ -708,6 +927,8 @@ impl Library {
             width: image.width(),
             height: image.height(),
             digest,
+            ocr_status: "pending".into(),
+            has_ocr_text: false,
         })
     }
 
@@ -1523,5 +1744,136 @@ mod tests {
         lib.rename(copy1.id, "최종 시안").unwrap();
         let copy2 = lib.save_copy(copy1.id, &copy_bytes, &copy_img, 30).unwrap();
         assert_eq!(copy2.name, "최종 시안 01.png");
+    }
+
+    #[test]
+    fn ocr_fts5_search_handles_korean_short_terms_punctuation_and_unicode() {
+        let dir = tempdir().unwrap();
+        let mut lib = library(&dir);
+        let id1 = save(&mut lib, 10);
+        let id2 = save(&mut lib, 20);
+        let id3 = save(&mut lib, 30);
+
+        let d1 = lib.ocr_target(id1).unwrap().1;
+        let d2 = lib.ocr_target(id2).unwrap().1;
+        let d3 = lib.ocr_target(id3).unwrap().1;
+
+        assert_eq!(lib.pending_ocr_ids(10).unwrap(), vec![id3, id2, id1]);
+        assert!(lib
+            .set_ocr_result(
+                id1,
+                &d1,
+                "done",
+                "신규 쿠폰 할인 적용됨\nHTTP err-404: \"timeout\"\nİstanbul foo* bar",
+            )
+            .unwrap());
+        assert!(lib
+            .set_ocr_result(id2, &d2, "done", "결제 완료 영수증 금액 40,000원")
+            .unwrap());
+        assert!(lib.set_ocr_result(id3, &d3, "done", "").unwrap());
+
+        assert!(lib.get(id1).unwrap().has_ocr_text);
+        assert_eq!(lib.get(id1).unwrap().ocr_status, "done");
+        assert!(!lib.get(id3).unwrap().has_ocr_text);
+        assert!(lib.pending_ocr_ids(10).unwrap().is_empty());
+
+        // 3+ char trigram searches (Korean, case-insensitive English, punctuation).
+        let hits = lib.search_ocr("영수증").unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[&id2].contains("영수증"));
+
+        let hits_ci = lib.search_ocr("TIMEOUT").unwrap();
+        assert_eq!(hits_ci.len(), 1);
+        assert!(hits_ci.contains_key(&id1));
+
+        let hits_punct = lib.search_ocr("err-404: \"timeout\"").unwrap();
+        assert_eq!(hits_punct.len(), 1);
+        assert!(hits_punct.contains_key(&id1));
+
+        let hits_glob = lib.search_ocr("foo*").unwrap();
+        assert_eq!(hits_glob.len(), 1);
+        assert!(hits_glob.contains_key(&id1));
+
+        // 1-2 char fallback searches.
+        let hits_ko_short = lib.search_ocr("쿠폰").unwrap();
+        assert_eq!(hits_ko_short.len(), 1);
+        assert!(hits_ko_short[&id1].contains("쿠폰"));
+
+        let hits_num_short = lib.search_ocr("40").unwrap();
+        assert_eq!(hits_num_short.len(), 2);
+        assert!(hits_num_short.contains_key(&id1));
+        assert!(hits_num_short.contains_key(&id2));
+
+        let hits_short_unique = lib.search_ocr("40,").unwrap();
+        assert_eq!(hits_short_unique.len(), 1);
+        assert!(hits_short_unique.contains_key(&id2));
+
+        // Multi-term mixed query (both terms must match).
+        let hits_mixed = lib.search_ocr("결제 40,000원").unwrap();
+        assert_eq!(hits_mixed.len(), 1);
+        assert!(hits_mixed.contains_key(&id2));
+        assert!(lib.search_ocr("결제 999").unwrap().is_empty());
+
+        // Unicode snippet extraction (including Turkish İ expansion before the match) stays centered and never panics.
+        let long_text = format!(
+            "{} İstanbul 쿠폰 테스트 {}",
+            "가".repeat(40),
+            "나".repeat(40)
+        );
+        let snippet = make_ocr_snippet(&long_text, &["쿠폰"]);
+        assert!(snippet.contains("İstanbul 쿠폰 테스트"));
+        assert!(snippet.starts_with('…'));
+        assert!(snippet.ends_with('…'));
+    }
+
+    #[test]
+    fn ocr_stale_digest_overwrite_migration_and_delete_cleanup() {
+        let dir = tempdir().unwrap();
+        let mut lib = library(&dir);
+        let id = save(&mut lib, 100);
+        let initial_digest = lib.ocr_target(id).unwrap().1;
+
+        assert!(lib
+            .set_ocr_result(id, &initial_digest, "done", "초기 추출 본문 텍스트")
+            .unwrap());
+        assert!(lib.search_ocr("초기 추출").unwrap().contains_key(&id));
+
+        // Stale digest writes are ignored.
+        assert!(!lib
+            .set_ocr_result(id, "outdated-digest", "done", "잘못된 덮어쓰기")
+            .unwrap());
+        assert!(lib.search_ocr("초기 추출").unwrap().contains_key(&id));
+
+        // Overwrite clears old OCR text & FTS index and resets status to pending.
+        let edited = DynamicImage::ImageRgba8(RgbaImage::from_pixel(5, 5, Rgba([2, 3, 4, 255])));
+        let edited_bytes = encode(&edited, ImageFormat::Png).unwrap();
+        let overwritten = lib.overwrite(id, &edited_bytes, &edited).unwrap();
+        assert_eq!(overwritten.ocr_status, "pending");
+        assert!(!overwritten.has_ocr_text);
+        assert!(lib.search_ocr("초기 추출").unwrap().is_empty());
+        assert_eq!(lib.pending_ocr_ids(10).unwrap(), vec![id]);
+
+        // Re-index with updated digest, then test idempotent migration backfill and deletion trigger.
+        assert!(lib
+            .set_ocr_result(id, &overwritten.digest, "done", "편집 후 본문 내용")
+            .unwrap());
+        lib.db.execute("DELETE FROM captures_fts", []).unwrap();
+        lib.db.pragma_update(None, "user_version", 1).unwrap();
+        drop(lib);
+
+        let mut lib = library(&dir);
+        assert!(lib.search_ocr("편집 후").unwrap().contains_key(&id));
+
+        let selected = HashSet::from([id]);
+        let report = lib
+            .clean_entries(200, Some(&selected), |p| Ok(fs::remove_file(p)?))
+            .unwrap();
+        assert!(report.changed);
+        assert!(lib.search_ocr("편집 후").unwrap().is_empty());
+        let fts_remaining: i64 = lib
+            .db
+            .query_row("SELECT COUNT(*) FROM captures_fts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(fts_remaining, 0);
     }
 }

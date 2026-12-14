@@ -2,6 +2,7 @@
 
 mod capture;
 mod library;
+mod ocr;
 mod sharing;
 mod shortcuts;
 
@@ -14,8 +15,11 @@ use serde::{Serialize, Serializer};
 use shortcuts::{Bindings, Keys};
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
-    sync::atomic::{AtomicU64, Ordering},
+    collections::{HashMap, HashSet, VecDeque},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
     time::Duration,
 };
@@ -85,6 +89,7 @@ struct Desktop {
     toast_hover: Mutex<(bool, u64)>,
     editing: Mutex<Option<Capture>>,
     dragging: Mutex<Option<sharing::ActiveDrag>>,
+    ocr_tx: mpsc::Sender<i64>,
 }
 
 fn window(app: &AppHandle, label: &str) -> Result<WebviewWindow> {
@@ -351,12 +356,59 @@ fn copy_pixels(state: &Desktop, pixels: &image::RgbaImage) -> Result<()> {
     Ok(())
 }
 
+fn copy_text(state: &Desktop, text: &str) -> Result<()> {
+    let mut holder = state.clipboard.lock();
+    if holder.is_none() {
+        *holder = Some(Clipboard::new()?);
+    }
+    holder
+        .as_mut()
+        .context("클립보드를 열 수 없습니다.")?
+        .set_text(text.to_owned())?;
+    Ok(())
+}
+
+fn run_ocr_for_capture(app: &AppHandle, id: i64) {
+    let state = app.state::<Desktop>();
+    let (path, digest) = {
+        let library = state.library.lock();
+        let Ok((status, _, _)) = library.ocr_state(id) else {
+            return;
+        };
+        if status == "done" {
+            return;
+        }
+        match library.ocr_target(id) {
+            Ok(target) => target,
+            Err(_) => return,
+        }
+    };
+
+    let (status, text) = match ocr::recognize_path(&path) {
+        Ok(ocr::OcrOutcome::Text(text)) => ("done", text),
+        Ok(ocr::OcrOutcome::Unavailable(_)) => ("unavailable", String::new()),
+        Err(error) => {
+            eprintln!("OCR failed for capture {id}: {error:#}");
+            ("failed", String::new())
+        }
+    };
+
+    let updated = state
+        .library
+        .lock()
+        .set_ocr_result(id, &digest, status, &text)
+        .unwrap_or(false);
+    if updated {
+        let _ = app.emit_to("main", "library-changed", ());
+    }
+}
+
 fn preview_size(width: u32, height: u32) -> LogicalSize<u32> {
-    // Fit the full image inside 196 × 126 points while leaving room for the hover edit pill.
+    // Fit the full image inside 196 × 126 points while leaving room for the hover OCR/edit pills.
     let scale = (196.0 / f64::from(width.max(1)))
         .min(126.0 / f64::from(height.max(1)))
         .min(1.0);
-    let w = (f64::from(width) * scale).round().max(116.0) as u32 + 6;
+    let w = (f64::from(width) * scale).round().max(136.0) as u32 + 6;
     let h = (f64::from(height) * scale).round().max(68.0) as u32 + 6;
     LogicalSize::new(w, h)
 }
@@ -583,6 +635,7 @@ fn finish(app: &AppHandle, label: &str, token: u64, selection: Selection) -> Res
             )
         };
         app.emit_to("main", "library-changed", ())?;
+        let _ = state.ocr_tx.send(id);
         cleanup(app)?;
         if let Err(e) = copy_pixels(&state, &shot.pixels) {
             history(app)?;
@@ -680,6 +733,62 @@ fn open_capture(state: State<Desktop>, id: i64) -> Ui<()> {
 async fn copy_capture(state: State<'_, Desktop>, id: i64) -> Ui<()> {
     let path = state.library.lock().path(id)?;
     Ok(copy_pixels(&state, &image::open(path)?.into_rgba8())?)
+}
+
+#[tauri::command]
+async fn copy_capture_text(app: AppHandle, id: i64) -> Ui<usize> {
+    let count = tauri::async_runtime::spawn_blocking({
+        let app = app.clone();
+        move || -> Result<usize> {
+            let state = app.state::<Desktop>();
+            let text = {
+                let (status, cached_text, _) = state.library.lock().ocr_state(id)?;
+                if status == "done" {
+                    cached_text
+                } else {
+                    let (path, digest) = state.library.lock().ocr_target(id)?;
+                    match ocr::recognize_path(&path)? {
+                        ocr::OcrOutcome::Unavailable(reason) => {
+                            let _ = state.library.lock().set_ocr_result(
+                                id,
+                                &digest,
+                                "unavailable",
+                                "",
+                            );
+                            return Err(anyhow!(reason));
+                        }
+                        ocr::OcrOutcome::Text(extracted) => {
+                            if state
+                                .library
+                                .lock()
+                                .set_ocr_result(id, &digest, "done", &extracted)
+                                .unwrap_or(false)
+                            {
+                                let _ = app.emit_to("main", "library-changed", ());
+                            }
+                            extracted
+                        }
+                    }
+                }
+            };
+            ensure!(
+                !text.trim().is_empty(),
+                "이미지에서 인식된 텍스트가 없어요."
+            );
+            copy_text(&state, &text)?;
+            Ok(text.chars().count())
+        }
+    })
+    .await??;
+    Ok(count)
+}
+
+#[tauri::command]
+async fn search_capture_texts(
+    state: State<'_, Desktop>,
+    query: String,
+) -> Ui<HashMap<i64, String>> {
+    Ok(state.library.lock().search_ocr(&query)?)
 }
 
 #[tauri::command]
@@ -807,6 +916,7 @@ async fn save_annotated_capture(app: AppHandle, request: tauri::ipc::Request<'_>
         cleanup(&app)?;
     }
     app.emit_to("main", "library-changed", ())?;
+    let _ = app.state::<Desktop>().ocr_tx.send(saved.id);
     if let Some(e) = clipboard_err {
         notice(
             &app,
@@ -942,6 +1052,7 @@ fn main() {
                 capture: lib.setting("capture_key")?.unwrap_or(defaults.capture),
                 history: lib.setting("history_key")?.unwrap_or(defaults.history),
             };
+            let (ocr_tx, ocr_rx) = mpsc::channel::<i64>();
             app.manage(Desktop {
                 library: Mutex::new(lib),
                 bindings: Mutex::new(Bindings {
@@ -957,6 +1068,7 @@ fn main() {
                 toast_hover: Mutex::new((false, 0)),
                 editing: Mutex::new(None),
                 dragging: Mutex::new(None),
+                ocr_tx,
             });
             shortcuts::initial(app.handle());
             WebviewWindowBuilder::from_config(app.handle(), window_config(app.handle(), "main")?)?
@@ -985,6 +1097,37 @@ fn main() {
                 }
                 thread::sleep(Duration::from_secs(15));
             });
+            let ocr_handle = app.handle().clone();
+            let _ = thread::Builder::new().name("snap-ocr".into()).spawn(move || {
+                let mut queue = VecDeque::new();
+                let mut queued = HashSet::new();
+                while let Ok(first) = ocr_rx.recv() {
+                    if queued.insert(first) {
+                        queue.push_back(first);
+                    }
+                    while let Ok(more) = ocr_rx.try_recv() {
+                        if queued.insert(more) {
+                            queue.push_back(more);
+                        }
+                    }
+                    while let Some(id) = queue.pop_front() {
+                        queued.remove(&id);
+                        run_ocr_for_capture(&ocr_handle, id);
+                        while let Ok(more) = ocr_rx.try_recv() {
+                            if queued.insert(more) {
+                                queue.push_back(more);
+                            }
+                        }
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            });
+            let state = app.state::<Desktop>();
+            if let Ok(pending_ids) = state.library.lock().pending_ocr_ids(200) {
+                for id in pending_ids {
+                    let _ = state.ocr_tx.send(id);
+                }
+            }
             Ok(())
         })
         .on_window_event(|w, e| {
@@ -1019,6 +1162,8 @@ fn main() {
             preview_capture,
             open_capture,
             copy_capture,
+            copy_capture_text,
+            search_capture_texts,
             set_capture_kept,
             rename_capture,
             open_editor,

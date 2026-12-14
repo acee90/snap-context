@@ -1,13 +1,49 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { Pencil } from '@lucide/svelte';
+  import { Pencil, ScanText } from '@lucide/svelte';
   import { invoke, listen, type Toast } from './api';
 
   let shot = $state<Toast | null>(null);
   let preview = $state('');
   let dragError = $state('');
+  let toastStatus = $state('');
+  let toastStatusError = $state(false);
+  let copyingText = $state(false);
+  let statusTimer: ReturnType<typeof setTimeout> | undefined;
   let gesture: { pointer: number; x: number; y: number; id: number } | null = null;
   let didDrag = false;
+
+  function setToastStatus(text: string, error = false, duration = 3200) {
+    clearTimeout(statusTimer);
+    toastStatus = text;
+    toastStatusError = error;
+    if (duration > 0) {
+      statusTimer = setTimeout(() => {
+        toastStatus = '';
+        toastStatusError = false;
+      }, duration);
+    }
+  }
+
+  async function copyText(e: MouseEvent) {
+    e.stopPropagation();
+    if (!shot || copyingText) return;
+    const id = shot.id;
+    copyingText = true;
+    setToastStatus('텍스트 추출 중…', false, 0);
+    try {
+      const count = await invoke<number>('copy_capture_text', { id });
+      if (shot?.id === id) {
+        setToastStatus(`텍스트 복사됨 (${count}자)`);
+      }
+    } catch (error) {
+      if (shot?.id === id) {
+        setToastStatus(String(error), true, 4500);
+      }
+    } finally {
+      copyingText = false;
+    }
+  }
 
   function startGesture(e: PointerEvent) {
     if (!shot || e.button !== 0 || !e.isPrimary) return;
@@ -70,6 +106,10 @@
       preview = url;
       shot = info;
       dragError = '';
+      clearTimeout(statusTimer);
+      toastStatus = '';
+      toastStatusError = false;
+      copyingText = false;
       await tick();
       await invoke('present_toast', { id: info.id });
     }
@@ -78,6 +118,7 @@
     void listener.then(() => invoke<Toast | null>('last_toast')).then(display);
     return () => {
       mounted = false;
+      clearTimeout(statusTimer);
       URL.revokeObjectURL(currentUrl);
       void listener.then(off => off());
     };
@@ -95,7 +136,7 @@
     <button
       class="saved-toast"
       aria-label={shot.name + ' 저장됨. 최근 캡처 열기'}
-      title={dragError || '클릭해 최근 캡처 열기 · 끌어 첨부'}
+      title={dragError || toastStatus || '클릭해 최근 캡처 열기 · 끌어 첨부'}
       onpointerdown={startGesture}
       onpointermove={moveGesture}
       onpointerup={endGesture}
@@ -110,21 +151,39 @@
       {/if}
       {#if dragError}
         <span class="toast-caption toast-error" role="status">파일을 끌어 놓을 수 없어요.</span>
+      {:else if toastStatus}
+        <span
+          class="toast-caption toast-status"
+          class:toast-error={toastStatusError}
+          role="status"
+        >{toastStatus}</span>
       {:else if preview}
         <span class="toast-caption">{shot.name}</span>
       {/if}
     </button>
-    <button
-      class="toast-edit-btn"
-      title="빠른 주석 편집"
-      aria-label={shot.name + ' 주석 편집'}
-      onpointerdown={(e) => e.stopPropagation()}
-      onclick={(e) => {
-        e.stopPropagation();
-        if (shot) void invoke('open_editor', { captureId: shot.id });
-      }}
-    >
-      <Pencil size={12} /> <span>편집</span>
-    </button>
+    <div class="toast-actions">
+      <button
+        class="toast-action-btn"
+        title="텍스트 복사"
+        aria-label={shot.name + ' 텍스트 복사'}
+        disabled={copyingText}
+        onpointerdown={(e) => e.stopPropagation()}
+        onclick={copyText}
+      >
+        <ScanText size={12} /> <span>텍스트</span>
+      </button>
+      <button
+        class="toast-action-btn"
+        title="빠른 주석 편집"
+        aria-label={shot.name + ' 주석 편집'}
+        onpointerdown={(e) => e.stopPropagation()}
+        onclick={(e) => {
+          e.stopPropagation();
+          if (shot) void invoke('open_editor', { captureId: shot.id });
+        }}
+      >
+        <Pencil size={12} /> <span>편집</span>
+      </button>
+    </div>
   </div>
 {/if}

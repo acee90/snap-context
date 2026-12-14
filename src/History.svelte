@@ -11,6 +11,7 @@
     MousePointerSquareDashed,
     Check,
     Copy,
+    ScanText,
     Clock3,
     Bookmark,
     BookmarkCheck,
@@ -74,8 +75,18 @@
     saving = $state(false);
   let search = $state<HTMLInputElement>();
   let previewDialog = $state<HTMLDialogElement>();
-  let preview = $state<{ item: Capture; url: string; error: boolean }>();
+  let preview = $state<{
+    item: Capture;
+    url: string;
+    error: boolean;
+    status: string;
+    statusError: boolean;
+  }>();
   let previewRequest = 0;
+  let ocrMatches = $state<Record<string, string>>({});
+  let copyingTextId = $state<number | null>(null);
+  let ocrSearchSeq = 0;
+  let ocrSearchTimer: ReturnType<typeof setTimeout> | undefined;
   let renaming = $state<{
     id: number;
     value: string;
@@ -106,6 +117,40 @@
       flash(String(e), 0);
     }
   }
+  function scheduleOcrSearch(rawQuery: string, immediate = false) {
+    clearTimeout(ocrSearchTimer);
+    const trimmed = rawQuery.trim();
+    if (!trimmed) {
+      ocrSearchSeq++;
+      ocrMatches = {};
+      return;
+    }
+    const seq = ++ocrSearchSeq;
+    const exec = async () => {
+      try {
+        const matches = await invoke<Record<string, string>>('search_capture_texts', {
+          query: trimmed,
+        });
+        if (seq === ocrSearchSeq && query.trim() === trimmed) {
+          ocrMatches = matches;
+        }
+      } catch {
+        if (seq === ocrSearchSeq) {
+          ocrMatches = {};
+        }
+      }
+    };
+    if (immediate) {
+      void exec();
+    } else {
+      ocrSearchTimer = setTimeout(() => {
+        void exec();
+      }, 120);
+    }
+  }
+  $effect(() => {
+    scheduleOcrSearch(query);
+  });
   async function refresh() {
     const version = ++revision;
     const items = await invoke<Capture[]>('list_captures');
@@ -115,6 +160,13 @@
     selection = selection.filter((id) => items.some((item) => item.id === id));
     if (!selection.length) closeContextMenu();
     if (renaming && !items.some((item) => item.id === renaming!.id)) renaming = null;
+    if (preview) {
+      const updated = items.find((item) => item.id === preview!.item.id);
+      if (updated) preview.item = updated;
+    }
+    if (query.trim()) {
+      scheduleOcrSearch(query, true);
+    }
     const id = revealId;
     revealId = null;
     if (id !== null && items.some((item) => item.id === id)) {
@@ -157,6 +209,7 @@
     });
     return () => {
       clearTimeout(messageTimer);
+      clearTimeout(ocrSearchTimer);
       cancelAnimationFrame(scrollFrame);
       closePreview();
       for (const sub of subscriptions) void sub.then((off) => off());
@@ -164,6 +217,7 @@
   });
   const filtered = $derived.by(() => {
     const needle = query.trim().toLocaleLowerCase();
+    if (!needle) return shots;
     return shots.filter((s) => {
       const d = new Date(s.createdAt * 1000);
       const date = [
@@ -171,9 +225,14 @@
         String(d.getMonth() + 1).padStart(2, '0'),
         String(d.getDate()).padStart(2, '0'),
       ].join('-');
-      return [s.name, s.app, date, dateGroup(s.createdAt)].some((v) =>
-        v.toLocaleLowerCase().includes(needle),
-      );
+      if (
+        [s.name, s.app, date, dateGroup(s.createdAt)].some((v) =>
+          v.toLocaleLowerCase().includes(needle),
+        )
+      ) {
+        return true;
+      }
+      return ocrMatches[String(s.id)] !== undefined;
     });
   });
   const groups = $derived.by(() => {
@@ -236,6 +295,32 @@
   }
   function copy(id: number) {
     void run(() => invoke('copy_capture', { id }), '클립보드에 복사했어요.');
+  }
+  async function copyText(id: number) {
+    if (copyingTextId !== null) return;
+    copyingTextId = id;
+    if (preview?.item.id === id) {
+      preview.status = '텍스트 추출 중…';
+      preview.statusError = false;
+    }
+    try {
+      const count = await invoke<number>('copy_capture_text', { id });
+      const text = `텍스트를 클립보드에 복사했어요. (${count}자)`;
+      flash(text);
+      if (preview?.item.id === id) {
+        preview.status = text;
+        preview.statusError = false;
+      }
+    } catch (e) {
+      const errText = String(e);
+      flash(errText, 0);
+      if (preview?.item.id === id) {
+        preview.status = errText;
+        preview.statusError = true;
+      }
+    } finally {
+      copyingTextId = null;
+    }
   }
   function startFileGesture(e: PointerEvent, id: number) {
     if (e.button !== 0 || !e.isPrimary) return;
@@ -422,7 +507,7 @@
   async function openPreview(item: Capture) {
     if (!previewDialog || previewDialog.open) return;
     const request = ++previewRequest;
-    preview = { item, url: '', error: false };
+    preview = { item, url: '', error: false, status: '', statusError: false };
     await tick();
     if (request !== previewRequest || !previewDialog) return;
     previewDialog.showModal();
@@ -539,6 +624,16 @@
       ) {
         e.preventDefault();
         openEditor(preview.item);
+      } else if (
+        !e.repeat &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === 't'
+      ) {
+        e.preventDefault();
+        void copyText(preview.item.id);
       }
       return;
     }
@@ -612,6 +707,23 @@
       if (item) {
         e.preventDefault();
         openEditor(item);
+      }
+      return;
+    }
+    if (
+      e.key.toLowerCase() === 't' &&
+      !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
+      !marquee && !gesture?.dragged
+    ) {
+      const item =
+        selection.length === 1
+          ? shots.find((s) => s.id === selection[0])
+          : selection.length === 0 && e.target instanceof Element
+            ? captureAt(e.target)
+            : undefined;
+      if (item) {
+        e.preventDefault();
+        void copyText(item.id);
       }
       return;
     }
@@ -726,7 +838,7 @@
             bind:this={search}
             type="search"
             aria-label="캡처 검색"
-            placeholder="파일명, 앱, 날짜 검색"
+            placeholder="파일명, 앱, 날짜, 본문 텍스트 검색"
             bind:value={query}
             oninput={() => {
               clearSelection();
@@ -821,9 +933,9 @@
                     <div class="image-wrap">
                       <button
                         class="thumb"
-                        title="클릭해 복사 · 두 번 클릭해 기본 앱에서 열기 · Space로 미리보기 · E로 주석 편집 · F2로 이름 변경 · 끌어 첨부"
+                        title="클릭해 복사 · 두 번 클릭해 기본 앱에서 열기 · Space로 미리보기 · E로 주석 편집 · T로 텍스트 복사 · F2로 이름 변경 · 끌어 첨부"
                         aria-label={item.name + ' 복사'}
-                        aria-keyshortcuts="Space E F2"
+                        aria-keyshortcuts="Space E T F2"
                         onpointerdown={(e) => startFileGesture(e, item.id)}
                         onpointermove={moveFileGesture}
                         onpointerup={endFileGesture}
@@ -878,6 +990,12 @@
                           {item.app || item.width + ' × ' + item.height}
                         </span>
                       </small>
+                      {#if query.trim() && ocrMatches[String(item.id)]}
+                        <small class="ocr-snippet" title={ocrMatches[String(item.id)]}>
+                          <ScanText size={11} aria-hidden="true" />
+                          <span>{ocrMatches[String(item.id)]}</span>
+                        </small>
+                      {/if}
                       {#if item.deleteAt !== null}
                         {@const deadline = localTime(item.deleteAt, true)}
                         <small class="deadline" title={'자동 삭제 · ' + deadline}>
@@ -932,6 +1050,14 @@
         <button class="mini-action" onclick={() => copy(selection[0])}>
           <Copy size={14} /> 복사
         </button>
+        <button
+          class="mini-action"
+          disabled={copyingTextId !== null}
+          title="이미지에서 텍스트 추출해 복사 (T)"
+          onclick={() => void copyText(selection[0])}
+        >
+          <ScanText size={14} /> 텍스트
+        </button>
       {/if}
       <button class="mini-action keep-action" disabled={saving} onclick={toggleKeep}>
         <KeepIcon size={14} /> {keepLabel}
@@ -969,6 +1095,11 @@
       style:top={context.y + 'px'}
     >
       {#if selection.length === 1}
+        <button role="menuitem" tabindex="-1" disabled={copyingTextId !== null} onclick={() => {
+          const id = selection[0];
+          closeContextMenu(true);
+          if (id !== undefined) void copyText(id);
+        }}><ScanText size={14} /><span>텍스트 복사</span><kbd class="menu-kbd">T</kbd></button>
         <button role="menuitem" tabindex="-1" onclick={() => {
           const target = shots.find((s) => s.id === selection[0]);
           if (target) openEditor(target);
@@ -1010,6 +1141,15 @@
           <strong title={preview.item.name}>{preview.item.name}</strong>
           <div class="preview-header-actions">
             <button
+              class="preview-action-btn"
+              disabled={copyingTextId !== null}
+              title="이미지에서 텍스트 복사 (T)"
+              aria-label="텍스트 복사"
+              onclick={() => preview && void copyText(preview.item.id)}
+            >
+              <ScanText size={14} /><span>{copyingTextId === preview.item.id ? '추출 중…' : '텍스트 복사'}</span><kbd>T</kbd>
+            </button>
+            <button
               class="preview-edit-btn"
               title="빠른 주석 편집 (E)"
               aria-label="주석 편집"
@@ -1033,7 +1173,14 @@
             <p role="status">캡처를 불러오는 중…</p>
           {/if}
         </div>
-        <small>{preview.item.width} × {preview.item.height}</small>
+        <div class="capture-preview-footer">
+          <small>{preview.item.width} × {preview.item.height}</small>
+          {#if preview.status}
+            <span class="preview-status" class:error={preview.statusError} role="status">
+              {preview.status}
+            </span>
+          {/if}
+        </div>
       </div>
     {/if}
   </dialog>

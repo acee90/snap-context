@@ -12,6 +12,8 @@ export interface Capture {
   width: number;
   height: number;
   digest: string;
+  ocrStatus: string;
+  hasOcrText: boolean;
 }
 export interface Keys {
   capture: string;
