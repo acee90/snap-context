@@ -1,6 +1,6 @@
 [package]
 name = "snap-context"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Local screenshot history for Windows and macOS"
 build = "build.rs"
