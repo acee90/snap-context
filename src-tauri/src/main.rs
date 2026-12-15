@@ -1187,17 +1187,32 @@ fn preferences(state: State<Desktop>) -> Preferences {
 }
 #[tauri::command]
 fn set_shortcuts(app: AppHandle, keys: Keys) -> Ui<()> {
-    Ok(shortcuts::configure(&app, keys)?)
+    shortcuts::configure(&app, keys.clone())?;
+    let items = app.state::<TrayActions>();
+    items.history.set_accelerator(Some(keys.history))?;
+    items.capture.set_accelerator(Some(keys.capture))?;
+    Ok(())
+}
+
+struct TrayActions {
+    history: tauri::menu::MenuItem<tauri::Wry>,
+    capture: tauri::menu::MenuItem<tauri::Wry>,
 }
 
 fn tray(app: &AppHandle) -> Result<()> {
-    use tauri::menu::MenuBuilder;
+    use tauri::menu::{MenuBuilder, MenuItem};
+    let (history_key, capture_key) = app.state::<Desktop>().bindings.lock().tray_shortcuts();
+    let items = TrayActions {
+        history: MenuItem::with_id(app, "history", "SnapContext 열기", true, history_key)?,
+        capture: MenuItem::with_id(app, "capture", "새 캡처", true, capture_key)?,
+    };
     let menu = MenuBuilder::new(app)
-        .text("history", "SnapContext 열기")
-        .text("capture", "새캡쳐 +")
+        .item(&items.history)
+        .item(&items.capture)
         .separator()
         .text("quit", "종료")
         .build()?;
+    app.manage(items);
     tauri::tray::TrayIconBuilder::with_id("snapcontext")
         .icon(tauri::image::Image::from_bytes(include_bytes!(
             "../icons/32x32.png"

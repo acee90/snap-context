@@ -45,6 +45,16 @@ pub struct Bindings {
 }
 
 impl Bindings {
+    pub fn tray_shortcuts(&self) -> (Option<String>, Option<String>) {
+        let active = |key: &String| {
+            key.parse::<Shortcut>()
+                .ok()
+                .filter(|shortcut| self.active.contains(shortcut))
+                .map(|_| key.clone())
+        };
+        (active(&self.keys.history), active(&self.keys.capture))
+    }
+
     pub fn is_capture(&self, key: &Shortcut) -> bool {
         self.keys
             .capture
@@ -116,5 +126,31 @@ pub fn initial(app: &AppHandle) {
             }
         }
         Err(e) => current.warning = e.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_only_shows_registered_shortcuts_in_menu_order() {
+        let keys = Keys::defaults();
+        let [capture, history] = keys.parsed().unwrap();
+        let mut bindings = Bindings {
+            keys: keys.clone(),
+            active: vec![history],
+            warning: String::new(),
+        };
+        assert_eq!(
+            bindings.tray_shortcuts(),
+            (Some(keys.history.clone()), None)
+        );
+        bindings.active.push(capture);
+        std::mem::swap(&mut bindings.keys.capture, &mut bindings.keys.history);
+        assert_eq!(
+            bindings.tray_shortcuts(),
+            (Some(keys.capture), Some(keys.history))
+        );
     }
 }
