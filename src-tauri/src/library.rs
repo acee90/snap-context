@@ -65,6 +65,7 @@ fn entry_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
 pub struct Library {
     db: Connection,
     pub root: PathBuf,
+    legacy: PathBuf,
 }
 
 #[derive(Default)]
@@ -539,8 +540,14 @@ fn make_ocr_snippet(text: &str, terms: &[&str]) -> String {
 }
 
 impl Library {
-    pub fn open(root: PathBuf, data: &Path) -> Result<Self> {
-        fs::create_dir_all(root.join("Archive"))?;
+    #[cfg(test)]
+    fn open(root: PathBuf, data: &Path) -> Result<Self> {
+        Self::open_at(root.clone(), root, data)
+    }
+
+    pub fn open_at(legacy: PathBuf, root: PathBuf, data: &Path) -> Result<Self> {
+        fs::create_dir_all(&root)?;
+        fs::create_dir_all(legacy.join("Archive"))?;
         fs::create_dir_all(data)?;
         let mut db = Connection::open(data.join("library.sqlite3"))?;
         db.execute_batch(
@@ -597,7 +604,10 @@ impl Library {
             tx.pragma_update(None, "user_version", 2)?;
             tx.commit()?;
         }
-        Ok(Self { db, root })
+        if !db.prepare("SELECT * FROM captures")?.column_names().any(|name| name == "folder") {
+            db.execute("ALTER TABLE captures ADD COLUMN folder TEXT", [])?;
+        }
+        Ok(Self { db, root, legacy })
     }
 
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
@@ -667,7 +677,7 @@ impl Library {
                 )?;
                 if !tracked
                     && !self.root.join(&candidate).try_exists()?
-                    && !self.root.join("Archive").join(&candidate).try_exists()?
+                    && !self.legacy.join("Archive").join(&candidate).try_exists()?
                 {
                     break candidate;
                 }
@@ -677,8 +687,8 @@ impl Library {
                 params![subject, n],
             )?;
             tx.execute(
-                "INSERT INTO captures(name,app,created_at,width,height,thumb,digest,delete_at,pending)
-                        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'save')",
+                "INSERT INTO captures(name,app,created_at,width,height,thumb,digest,delete_at,pending,folder)
+                        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'save',?9)",
                 params![
                     name,
                     app,
@@ -687,7 +697,8 @@ impl Library {
                     image.height(),
                     preview,
                     digest,
-                    timestamp.saturating_add(RETENTION)
+                    timestamp.saturating_add(RETENTION),
+                    self.root.to_str().context("저장 경로를 읽을 수 없습니다.")?
                 ],
             )?;
             let id = tx.last_insert_rowid();
@@ -759,7 +770,7 @@ impl Library {
             )
             .optional()?
             .context("캡처를 찾을 수 없습니다.")?;
-        let path = self.capture_path(&name, archived);
+        let path = self.capture_path(id, &name, archived)?;
         ensure!(path.is_file(), "파일이 원래 위치에 없습니다.");
         Ok((path, digest))
     }
@@ -893,7 +904,7 @@ impl Library {
             pending.is_empty(),
             "정리 중인 캡처입니다. 잠시 후 다시 시도하세요."
         );
-        let target_path = self.capture_path(&name, archived_at.is_some());
+        let target_path = self.capture_path(id, &name, archived_at.is_some())?;
         ensure!(
             fs::symlink_metadata(&target_path).is_ok_and(|m| m.is_file()),
             "파일이 원래 위치에 없습니다."
@@ -996,20 +1007,24 @@ impl Library {
             [id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let path = self.capture_path(&name, archived);
+        let path = self.capture_path(id, &name, archived)?;
         ensure!(path.is_file(), "파일이 원래 위치에 없습니다.");
         Ok(path)
     }
 
-    fn capture_path(&self, name: &str, archived: bool) -> PathBuf {
+    fn capture_path(&self, id: i64, name: &str, archived: bool) -> Result<PathBuf> {
         if archived {
-            self.root.join("Archive").join(name)
-        } else {
-            self.root.join(name)
+            return Ok(self.legacy.join("Archive").join(name));
         }
+        let folder: Option<String> = self.db.query_row(
+            "SELECT folder FROM captures WHERE id=?1", [id], |row| row.get(0),
+        )?;
+        let directory = folder.as_deref().map(Path::new).unwrap_or(&self.legacy);
+        ensure!(directory == self.root || directory == self.legacy, "캡처 저장 폴더가 변경되었습니다.");
+        Ok(directory.join(name))
     }
 
-    fn capture_exists(&self, entry: &Entry) -> io::Result<bool> {
+    fn capture_exists(&self, entry: &Entry) -> Result<bool> {
         fn file_exists(path: &Path) -> io::Result<bool> {
             match fs::metadata(path) {
                 Ok(metadata) => Ok(metadata.is_file()),
@@ -1019,13 +1034,13 @@ impl Library {
         }
 
         let item = &entry.item;
-        let path = self.capture_path(&item.name, item.archived_at.is_some());
+        let path = self.capture_path(item.id, &item.name, item.archived_at.is_some())?;
         if file_exists(&path)? {
             return Ok(true);
         }
         // An interrupted archive move may have published the file before updating SQLite.
         if entry.pending == "move" {
-            return file_exists(&self.capture_path(&item.name, true));
+            return Ok(file_exists(&self.capture_path(item.id, &item.name, true)?)?);
         }
         Ok(false)
     }
@@ -1075,7 +1090,7 @@ impl Library {
             pending.is_empty(),
             "정리 중인 캡처입니다. 잠시 후 다시 시도하세요."
         );
-        let old_path = self.capture_path(&current_name, archived);
+        let old_path = self.capture_path(id, &current_name, archived)?;
         ensure!(
             fs::symlink_metadata(&old_path).is_ok_and(|m| m.is_file()),
             "파일이 원래 위치에 없습니다."
@@ -1083,8 +1098,8 @@ impl Library {
         if new_name == current_name {
             return Ok(current_name);
         }
-        let new_path = self.capture_path(&new_name, archived);
-        let other_path = self.capture_path(&new_name, !archived);
+        let new_path = self.capture_path(id, &new_name, archived)?;
+        let other_path = self.capture_path(id, &new_name, !archived)?;
         ensure!(
             !other_path.try_exists()?,
             "같은 이름의 캡처가 이미 있습니다."
@@ -1176,7 +1191,7 @@ impl Library {
         trash_file: impl FnMut(&Path) -> Result<()>,
     ) -> Result<Cleanup> {
         // Preserve the index if the configured storage folder is unavailable.
-        if !self.root.try_exists()? {
+        if !self.root.try_exists()? || !self.legacy.try_exists()? {
             return Ok(Cleanup::default());
         }
         self.clean_entries(timestamp, None, trash_file)
@@ -1229,8 +1244,8 @@ impl Library {
         trash_file: &mut impl FnMut(&Path) -> Result<()>,
     ) -> Result<bool> {
         let c = &e.item;
-        let recent = self.capture_path(&c.name, false);
-        let archive = self.capture_path(&c.name, true);
+        let recent = self.capture_path(c.id, &c.name, false)?;
+        let archive = self.capture_path(c.id, &c.name, true)?;
         let mut path = if c.archived_at.is_some() {
             &archive
         } else {
@@ -1721,6 +1736,27 @@ mod tests {
             .execute("UPDATE captures SET pending='move' WHERE id=?1", [id])
             .unwrap();
         assert!(lib.overwrite(id, &edited2_bytes, &edited2).is_err());
+    }
+
+    #[test]
+    fn legacy_and_new_captures_keep_their_paths() {
+        let dir = tempdir().unwrap();
+        let mut lib = library(&dir);
+        let old = save(&mut lib, 1);
+        let legacy = lib.root.clone();
+        lib.db.execute("ALTER TABLE captures DROP COLUMN folder", []).unwrap();
+        drop(lib);
+        let desktop = dir.path().join("Desktop");
+        let data = dir.path().join("state");
+        let mut lib = Library::open_at(legacy.clone(), desktop.clone(), &data).unwrap();
+        let new = save(&mut lib, 2);
+        assert!(lib.path(old).unwrap().starts_with(&legacy));
+        assert!(lib.path(new).unwrap().starts_with(&desktop));
+        for t in 3..=7 {
+            save(&mut lib, t);
+        }
+        assert!(sweep(&mut lib, 8).errors.is_empty());
+        assert!(lib.path(new).unwrap().starts_with(legacy.join("Archive")));
     }
 
     #[test]

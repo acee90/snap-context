@@ -25,7 +25,7 @@
   );
   const keys = $derived<Record<Mode, string>>(
     frame?.mac
-      ? { screen: '3', region: '4', window: 'Space', freeform: '' }
+      ? { screen: '1', region: '3', window: '2', freeform: '' }
       : { region: '1', window: '2', screen: '3', freeform: '4' },
   );
   const hovered = $derived(
@@ -88,7 +88,7 @@
       reset();
       frame = info;
       mode = info.mode;
-      preview = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
+      preview = URL.createObjectURL(new Blob([bytes], { type: info.mac ? 'image/png' : 'image/jpeg' }));
       if (previous) URL.revokeObjectURL(previous);
       await tick();
       if (!background || request !== generation) return;

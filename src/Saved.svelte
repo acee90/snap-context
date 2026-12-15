@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { Pencil, ScanText } from '@lucide/svelte';
+  import { History, Pencil, ScanText } from '@lucide/svelte';
   import { invoke, listen, type Toast } from './api';
 
   let shot = $state<Toast | null>(null);
@@ -162,6 +162,15 @@
       {/if}
     </button>
     <div class="toast-actions">
+      <button
+        class="toast-action-btn"
+        title="최근 캡처 열기"
+        aria-label="최근 캡처 열기"
+        onpointerdown={(e) => e.stopPropagation()}
+        onclick={() => { if (shot) void invoke('open_history', { captureId: shot.id }); }}
+      >
+        <History size={13} />
+      </button>
       <button
         class="toast-action-btn"
         title="텍스트 복사"

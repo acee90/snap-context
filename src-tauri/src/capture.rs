@@ -1,4 +1,4 @@
-use anyhow::{anyhow, bail, ensure, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use image::{imageops, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::{thread, time::Duration};
@@ -91,6 +91,7 @@ pub struct FrameInfo {
 pub struct Frame {
     pub info: FrameInfo,
     pub monitor: tauri::Monitor,
+    #[cfg(not(target_os = "macos"))]
     pixels: RgbaImage,
     pub preview: Vec<u8>,
 }
@@ -150,7 +151,7 @@ pub fn wait_for_desktop() {
 }
 
 #[cfg(target_os = "macos")]
-fn mac_image(selector: String) -> Result<RgbaImage> {
+fn mac_png(selector: String) -> Result<Vec<u8>> {
     // Use the system capture tool on modern macOS, including systems that disable CGWindowListCreateImage.
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("frame.png");
@@ -162,7 +163,7 @@ fn mac_image(selector: String) -> Result<RgbaImage> {
         status.success() && path.is_file(),
         "시스템 설정 → 개인정보 보호 및 보안에서 화면 기록 권한을 허용한 뒤 다시 시도하세요."
     );
-    Ok(image::open(path)?.into_rgba8())
+    Ok(std::fs::read(path)?)
 }
 
 #[cfg(target_os = "macos")]
@@ -210,6 +211,9 @@ impl Frame {
         #[cfg(target_os = "macos")]
         check_permission()?;
         let windows = Window::all().unwrap_or_default();
+        #[cfg(target_os = "macos")]
+        return monitors.into_iter().map(|monitor| Self::grab(monitor, &windows)).collect();
+        #[cfg(not(target_os = "macos"))]
         thread::scope(|scope| {
             let mut previews = Vec::with_capacity(monitors.len());
             for monitor in monitors {
@@ -221,7 +225,7 @@ impl Frame {
                 .map(|preview| {
                     preview
                         .join()
-                        .map_err(|_| anyhow!("캡처 미리보기를 만들 수 없습니다."))?
+                        .map_err(|_| anyhow::anyhow!("캡처 미리보기를 만들 수 없습니다."))?
                 })
                 .collect()
         })
@@ -244,7 +248,7 @@ impl Frame {
         };
         let windows = windows.iter().filter_map(|w| target(w, desktop)).collect();
         #[cfg(target_os = "macos")]
-        let pixels = mac_image(format!(
+        let preview = mac_png(format!(
             "-R{},{},{},{}",
             desktop.x, desktop.y, desktop.w, desktop.h
         ))?;
@@ -252,6 +256,11 @@ impl Frame {
         let pixels = source
             .capture_image()
             .context("화면을 읽을 수 없습니다. 화면 캡처 권한을 확인하세요.")?;
+        #[cfg(target_os = "macos")]
+        let (width, height) = image::ImageReader::with_format(
+            std::io::Cursor::new(&preview), image::ImageFormat::Png,
+        ).into_dimensions()?;
+        #[cfg(not(target_os = "macos"))]
         let (width, height) = pixels.dimensions();
         ensure!(width > 0 && height > 0, "빈 화면이 반환되었습니다.");
         let info = FrameInfo {
@@ -261,13 +270,18 @@ impl Frame {
             height,
         };
         Ok(Self {
+            #[cfg(not(target_os = "macos"))]
             pixels,
             monitor,
             info,
+            #[cfg(target_os = "macos")]
+            preview,
+            #[cfg(not(target_os = "macos"))]
             preview: Vec::new(),
         })
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn with_preview(mut self) -> Result<Self> {
         let resized = (self.info.width > 2400 || self.info.height > 1600)
             .then(|| imageops::thumbnail(&self.pixels, 2400, 1600));
@@ -298,14 +312,18 @@ impl Frame {
                 ((r.y + r.h) * sh).round() as u32,
             );
             ensure!(right > x && bottom > y, "창 크기를 확인할 수 없습니다.");
-            imageops::crop_imm(&self.pixels, x, y, right - x, bottom - y).to_image()
+            #[cfg(target_os = "macos")]
+            let source = &image::load_from_memory(&self.preview)?.into_rgba8();
+            #[cfg(not(target_os = "macos"))]
+            let source = &self.pixels;
+            imageops::crop_imm(source, x, y, right - x, bottom - y).to_image()
         } else {
             let window = Window::all()?
                 .into_iter()
                 .find(|w| w.id().ok() == Some(id) && w.pid().unwrap_or(0) == target.pid)
                 .context("선택한 창이 닫혔습니다.")?;
             #[cfg(target_os = "macos")]
-            let image = mac_image(format!("-l{}", window.id()?))?;
+            let image = image::load_from_memory(&mac_png(format!("-l{}", window.id()?))?)?.into_rgba8();
             #[cfg(not(target_os = "macos"))]
             let image = window
                 .capture_image()
@@ -371,10 +389,14 @@ impl Frame {
         let w = (((rect.x + rect.w) * width as f64).ceil() as u32).min(width) - x;
         let h = (((rect.y + rect.h) * height as f64).ceil() as u32).min(height) - y;
         ensure!(w > 0 && h > 0, "영역을 드래그하세요.");
+        #[cfg(target_os = "macos")]
+        let source = image::load_from_memory(&self.preview)?.into_rgba8();
+        #[cfg(not(target_os = "macos"))]
+        let source = self.pixels;
         let mut pixels = if (x, y, w, h) == (0, 0, width, height) {
-            self.pixels
+            source
         } else {
-            imageops::crop_imm(&self.pixels, x, y, w, h).to_image()
+            imageops::crop_imm(&source, x, y, w, h).to_image()
         };
         if let Some(ref points) = polygon {
             mask_polygon(&mut pixels, points, x, y, width, height)?;

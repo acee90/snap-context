@@ -456,14 +456,17 @@ kbd {
 .caption {
   padding: 6px 7px 7px;
 }
-.caption strong,
+.caption-select,
 .caption small {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.caption strong {
+.caption-select {
+  width: 100%;
+  text-align: left;
+  padding: 0;
   font-size: 11px;
   font-weight: 650;
 }
@@ -591,6 +594,11 @@ footer > span {
   align-items: center;
   gap: 6px;
   font-size: 11px;
+}
+.folder.open-folder {
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .folder {
   padding: 5px 6px;

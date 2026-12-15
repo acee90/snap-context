@@ -360,7 +360,7 @@
       !e.isPrimary ||
       e.pointerType === 'touch' ||
       !(e.target instanceof Element) ||
-      e.target.closest('article, button')
+      e.target.closest('.image-wrap, button, input')
     ) return;
 
     const bounds = collection.getBoundingClientRect();
@@ -746,7 +746,8 @@
     if (e.key === ' ' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
       if (!(e.target instanceof Element)) return;
       if (e.target.matches('[role="checkbox"]:focus-visible')) return;
-      const item = captureAt(e.target) ??
+      const hovered = collection?.querySelector("[data-capture-id]:hover");
+      const item = captureAt(e.target) ?? (hovered && captureAt(hovered)) ??
         (!e.target.closest('button, a') ? filtered.find((shot) => selection.includes(shot.id)) : undefined);
       if (item) {
         e.preventDefault();
@@ -949,8 +950,9 @@
                     <div class="image-wrap">
                       <button
                         class="thumb"
-                        title="클릭해 복사 · 두 번 클릭해 기본 앱에서 열기 · Space로 미리보기 · E로 주석 편집 · T로 텍스트 복사 · F2로 이름 변경 · 끌어 첨부"
-                        aria-label={item.name + ' 복사'}
+                        title="클릭해 선택 · 두 번 클릭해 기본 앱에서 열기 · Space로 미리보기 · E로 주석 편집 · T로 텍스트 복사 · F2로 이름 변경 · 끌어 첨부"
+                        aria-label={item.name + ' 선택'}
+                        aria-pressed={selection.includes(item.id)}
                         aria-keyshortcuts="Space E T F2"
                         onpointerdown={(e) => startFileGesture(e, item.id)}
                         onpointermove={moveFileGesture}
@@ -959,8 +961,7 @@
                         onlostpointercapture={endFileGesture}
                         onclick={(e) => {
                           if ((!skipClick || e.detail === 0) && e.detail < 2) {
-                            if (e.ctrlKey || e.metaKey || e.shiftKey) toggle(item.id, e);
-                            else copy(item.id);
+                            toggle(item.id, e);
                           }
                           skipClick = false;
                         }}
@@ -995,7 +996,7 @@
                           />
                         </div>
                       {:else}
-                        <strong title={item.name}>{item.name}</strong>
+                        <button class="caption-select" title={item.name} aria-pressed={selection.includes(item.id)} onclick={(e) => toggle(item.id, e)}>{item.name}</button>
                       {/if}
                       <small class="capture-meta">
                         <time datetime={new Date(item.createdAt * 1000).toISOString()}>
@@ -1090,7 +1091,7 @@
         onclick={deleteSelected}
       ><Trash2 size={14} /> 삭제</button>
     {:else}
-      <button class="folder" onclick={() => run(() => invoke('open_folder'))}>
+      <button class="folder open-folder" onclick={() => run(() => invoke('open_folder'))}>
         <FolderOpen size={15} /> 캡처 폴더
       </button>
       {#if !settings && filtered.length}

@@ -4140,6 +4140,8 @@ dependencies = [
  "drag",
  "gtk",
  "image",
+ "objc2",
+ "objc2-app-kit",
  "open",
  "parking_lot",
  "rusqlite",

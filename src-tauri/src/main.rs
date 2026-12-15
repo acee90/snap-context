@@ -197,6 +197,61 @@ fn cancel(app: &AppHandle, token: Option<u64>) -> Result<bool> {
     Ok(closed.is_some())
 }
 
+#[cfg(target_os = "macos")]
+fn configure_spaces(app: &AppHandle) -> Result<()> {
+    use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior as Behavior};
+
+    for label in ["main", "toast"] {
+        let webview = window(app, label)?;
+        // Setup runs on the main thread. The webview owns its NSWindow throughout this call.
+        let native = unsafe { &*webview.ns_window()?.cast::<NSWindow>() };
+        let mut behavior = native.collectionBehavior();
+        behavior.remove(
+            Behavior::FullScreenPrimary | Behavior::FullScreenNone |
+            Behavior::CanJoinAllSpaces | Behavior::MoveToActiveSpace,
+        );
+        behavior.insert(Behavior::FullScreenAuxiliary);
+        behavior.insert(if label == "main" {
+            Behavior::MoveToActiveSpace
+        } else {
+            Behavior::CanJoinAllSpaces
+        });
+        native.setCollectionBehavior(behavior);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn show_picker(w: &WebviewWindow) -> Result<()> {
+    use objc2_app_kit::{NSStatusWindowLevel, NSWindow, NSWindowCollectionBehavior as Behavior};
+
+    // A synchronous Tauri command runs on the main thread. Keep the owner alive during AppKit calls.
+    let _main = objc2::MainThreadMarker::new().context("캡처 창은 메인 스레드에서 열어야 합니다.")?;
+    let native = unsafe { &*w.ns_window()?.cast::<NSWindow>() };
+    let mut behavior = native.collectionBehavior();
+    behavior.remove(Behavior::CanJoinAllSpaces | Behavior::FullScreenPrimary | Behavior::FullScreenNone);
+    behavior.insert(Behavior::MoveToActiveSpace | Behavior::FullScreenAuxiliary);
+    if objc2::available!(macos = 13.0) {
+        behavior.remove(Behavior::Primary | Behavior::Auxiliary);
+        behavior.insert(Behavior::CanJoinAllApplications);
+    }
+    native.setCollectionBehavior(behavior);
+    native.setLevel(NSStatusWindowLevel);
+    // Order the picker before activating the app so macOS does not follow its previous key window.
+    native.orderFrontRegardless();
+    if !native.isOnActiveSpace() {
+        behavior.remove(Behavior::MoveToActiveSpace);
+        behavior.insert(Behavior::CanJoinAllSpaces);
+        native.setCollectionBehavior(behavior);
+        native.orderFrontRegardless();
+    }
+    #[cfg(debug_assertions)]
+    eprintln!("[capture] picker id={} activeSpace={} visible={}", native.windowNumber(), native.isOnActiveSpace(), native.isVisible());
+    ensure!(native.isOnActiveSpace(), "현재 데스크탑에 캡처 창을 표시할 수 없습니다.");
+
+    Ok(())
+}
+
 fn history(app: &AppHandle) -> Result<()> {
     show_history(app, &capture::pointer_monitor(app)?, None)
 }
@@ -257,6 +312,8 @@ fn begin(app: &AppHandle) -> Result<()> {
             .unwrap_or_else(|| "region".into());
         let labels = capture_window_labels(app, monitors.len())?;
         let main = window(app, "main")?;
+        let visible = main.is_visible()? || window(app, "toast")?.is_visible()?
+            || app.get_webview_window("editor").is_some_and(|w| w.is_visible().unwrap_or(true));
         {
             let stage = state.stage.lock();
             if !matches!(*stage, Stage::Loading(t) if t == token) {
@@ -276,7 +333,9 @@ fn begin(app: &AppHandle) -> Result<()> {
         if !matches!(*state.stage.lock(), Stage::Loading(t) if t == token) {
             return Ok(());
         }
-        capture::wait_for_desktop();
+        if visible {
+            capture::wait_for_desktop();
+        }
         let frames = Frame::grab_all(monitors)?;
         let focus = labels[focus].clone();
         {
@@ -408,7 +467,7 @@ fn preview_size(width: u32, height: u32) -> LogicalSize<u32> {
     let scale = (196.0 / f64::from(width.max(1)))
         .min(126.0 / f64::from(height.max(1)))
         .min(1.0);
-    let w = (f64::from(width) * scale).round().max(136.0) as u32 + 6;
+    let w = (f64::from(width) * scale).round().max(168.0) as u32 + 6;
     let h = (f64::from(height) * scale).round().max(68.0) as u32 + 6;
     LogicalSize::new(w, h)
 }
@@ -567,6 +626,9 @@ fn reveal_capture(app: AppHandle, w: WebviewWindow, token: u64) -> Ui<()> {
         } else {
             w.set_size(*m.size())?;
         }
+        #[cfg(target_os = "macos")]
+        show_picker(&w)?;
+        #[cfg(not(target_os = "macos"))]
         w.show()?;
     }
     window(&app, &picker.focus)?.set_focus()?;
@@ -1067,13 +1129,13 @@ fn main() {
         )
         .setup(|app| {
             let paths = app.path();
-            let lib = Library::open(
-                paths
-                    .picture_dir()
-                    .or_else(|_| paths.home_dir().map(|p| p.join("Pictures")))?
-                    .join("SnapContext"),
-                &paths.app_local_data_dir()?,
-            )?;
+            let pictures = paths.picture_dir()
+                .or_else(|_| paths.home_dir().map(|p| p.join("Pictures")))?;
+            #[cfg(target_os = "macos")]
+            let destination = paths.desktop_dir()?;
+            #[cfg(not(target_os = "macos"))]
+            let destination = pictures.join("Screenshots");
+            let lib = Library::open_at(pictures.join("SnapContext"), destination, &paths.app_local_data_dir()?)?;
             let defaults = Keys::defaults();
             let keys = Keys {
                 capture: lib.setting("capture_key")?.unwrap_or(defaults.capture),
@@ -1100,6 +1162,8 @@ fn main() {
             shortcuts::initial(app.handle());
             WebviewWindowBuilder::from_config(app.handle(), window_config(app.handle(), "main")?)?
                 .build()?;
+            #[cfg(target_os = "macos")]
+            configure_spaces(app.handle())?;
             #[cfg(target_os = "linux")]
             for label in ["main", "toast"] {
                 sharing::connect_gtk(&window(app.handle(), label)?)?;
