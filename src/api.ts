@@ -72,6 +72,15 @@ export function dateGroup(seconds: number): string {
   return date.toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric' });
 }
 
+export function deletionLabel(deadline: number, now: number): string {
+  const remaining = deadline - now;
+  if (remaining <= 0) return '삭제 대기';
+  if (remaining < 60) return '곧 삭제';
+  if (remaining < 3600) return Math.ceil(remaining / 60) + '분 후 삭제';
+  if (remaining < 86400) return Math.ceil(remaining / 3600) + '시간 후 삭제';
+  return Math.ceil(remaining / 86400) + '일 후 삭제';
+}
+
 export function localTime(seconds: number, day = false): string {
   return new Date(seconds * 1000).toLocaleString('ko-KR', {
     ...(day ? ({ month: 'numeric', day: 'numeric' } as const) : {}),

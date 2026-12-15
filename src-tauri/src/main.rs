@@ -2,6 +2,8 @@
 
 mod capture;
 mod library;
+#[cfg(target_os = "macos")]
+mod mac_spaces;
 mod ocr;
 mod sharing;
 mod shortcuts;
@@ -78,6 +80,12 @@ struct Toast {
     monitor: tauri::Monitor,
 }
 
+#[derive(Clone, Serialize)]
+struct Preview {
+    items: Vec<Capture>,
+    edit: bool,
+}
+
 struct Desktop {
     library: Mutex<Library>,
     bindings: Mutex<Bindings>,
@@ -88,8 +96,7 @@ struct Desktop {
     toast: Mutex<Option<Toast>>,
     toast_hover: Mutex<(bool, u64)>,
     layouts: Mutex<VecDeque<(String, Vec<ocr::TextBox>)>>,
-    preview: Mutex<Option<Capture>>,
-    editing: Mutex<Option<Vec<Capture>>>,
+    preview: Mutex<Option<Preview>>,
     dragging: Mutex<Option<sharing::ActiveDrag>>,
     ocr_tx: mpsc::Sender<i64>,
 }
@@ -200,58 +207,37 @@ fn cancel(app: &AppHandle, token: Option<u64>) -> Result<bool> {
 }
 
 #[cfg(target_os = "macos")]
-fn configure_spaces(app: &AppHandle) -> Result<()> {
-    use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior as Behavior};
-
-    for label in ["main", "toast"] {
-        let webview = window(app, label)?;
-        // Setup runs on the main thread. The webview owns its NSWindow throughout this call.
-        let native = unsafe { &*webview.ns_window()?.cast::<NSWindow>() };
-        let mut behavior = native.collectionBehavior();
-        behavior.remove(
-            Behavior::FullScreenPrimary | Behavior::FullScreenNone |
-            Behavior::CanJoinAllSpaces | Behavior::MoveToActiveSpace,
+fn present_on_desktop(w: &WebviewWindow) -> Result<()> {
+    fn order(w: &WebviewWindow, main: objc2::MainThreadMarker) -> Result<()> {
+        // The webview owns the NSWindow throughout this main-thread call.
+        let native = unsafe { &*w.ns_window()?.cast::<objc2_app_kit::NSWindow>() };
+        let picker = w.label() == CAPTURE_WINDOW || w.label().starts_with(CAPTURE_WINDOW_PREFIX);
+        ensure!(
+            mac_spaces::present(native, picker, main),
+            "현재 데스크탑에 창을 표시할 수 없습니다."
         );
-        behavior.insert(Behavior::FullScreenAuxiliary);
-        behavior.insert(if label == "main" {
-            Behavior::MoveToActiveSpace
-        } else {
-            Behavior::CanJoinAllSpaces
-        });
-        native.setCollectionBehavior(behavior);
+        Ok(())
     }
-    Ok(())
+
+    if let Some(main) = objc2::MainThreadMarker::new() {
+        return order(w, main);
+    }
+    // Preview creation runs on worker threads. Finish ordering
+    // before the caller requests focus or sends data to the webview.
+    let (tx, rx) = mpsc::channel();
+    let window = w.clone();
+    w.run_on_main_thread(move || {
+        let result = objc2::MainThreadMarker::new()
+            .context("창은 메인 스레드에서 열어야 합니다.")
+            .and_then(|main| order(&window, main));
+        let _ = tx.send(result);
+    })?;
+    rx.recv()?
 }
 
-#[cfg(target_os = "macos")]
-fn show_picker(w: &WebviewWindow) -> Result<()> {
-    use objc2_app_kit::{NSStatusWindowLevel, NSWindow, NSWindowCollectionBehavior as Behavior};
-
-    // A synchronous Tauri command runs on the main thread. Keep the owner alive during AppKit calls.
-    let _main = objc2::MainThreadMarker::new().context("캡처 창은 메인 스레드에서 열어야 합니다.")?;
-    let native = unsafe { &*w.ns_window()?.cast::<NSWindow>() };
-    let mut behavior = native.collectionBehavior();
-    behavior.remove(Behavior::CanJoinAllSpaces | Behavior::FullScreenPrimary | Behavior::FullScreenNone);
-    behavior.insert(Behavior::MoveToActiveSpace | Behavior::FullScreenAuxiliary);
-    if objc2::available!(macos = 13.0) {
-        behavior.remove(Behavior::Primary | Behavior::Auxiliary);
-        behavior.insert(Behavior::CanJoinAllApplications);
-    }
-    native.setCollectionBehavior(behavior);
-    native.setLevel(NSStatusWindowLevel);
-    // Order the picker before activating the app so macOS does not follow its previous key window.
-    native.orderFrontRegardless();
-    if !native.isOnActiveSpace() {
-        behavior.remove(Behavior::MoveToActiveSpace);
-        behavior.insert(Behavior::CanJoinAllSpaces);
-        native.setCollectionBehavior(behavior);
-        native.orderFrontRegardless();
-    }
-    #[cfg(debug_assertions)]
-    eprintln!("[capture] picker id={} activeSpace={} visible={}", native.windowNumber(), native.isOnActiveSpace(), native.isVisible());
-    ensure!(native.isOnActiveSpace(), "현재 데스크탑에 캡처 창을 표시할 수 없습니다.");
-
-    Ok(())
+#[cfg(not(target_os = "macos"))]
+fn present_on_desktop(w: &WebviewWindow) -> Result<()> {
+    Ok(w.show()?)
 }
 
 fn history(app: &AppHandle) -> Result<()> {
@@ -264,7 +250,7 @@ fn show_history(app: &AppHandle, monitor: &tauri::Monitor, capture_id: Option<i6
     hide_preview(app)?;
     let w = window(app, "main")?;
     corner(&w, monitor)?;
-    w.show()?;
+    present_on_desktop(&w)?;
     corner(&w, monitor)?;
     w.set_focus()?;
     app.emit_to("main", "show-history", capture_id)?;
@@ -316,7 +302,7 @@ fn begin(app: &AppHandle) -> Result<()> {
         let labels = capture_window_labels(app, monitors.len())?;
         let main = window(app, "main")?;
         let visible = main.is_visible()? || window(app, "toast")?.is_visible()?
-            || app.get_webview_window("editor").is_some_and(|w| w.is_visible().unwrap_or(true));
+            || app.get_webview_window("preview").is_some_and(|w| w.is_visible().unwrap_or(true));
         {
             let stage = state.stage.lock();
             if !matches!(*stage, Stage::Loading(t) if t == token) {
@@ -325,14 +311,11 @@ fn begin(app: &AppHandle) -> Result<()> {
             dismiss_toast(app, None)?;
             main.hide()?;
             hide_preview(app)?;
-            if let Some(editor) = app.get_webview_window("editor") {
-                let _ = editor.hide();
-            }
         }
         // A synchronous window query lets the event loop process queued hide requests first.
         main.is_visible()?;
-        if let Some(editor) = app.get_webview_window("editor") {
-            let _ = editor.is_visible();
+        if let Some(preview) = app.get_webview_window("preview") {
+            let _ = preview.is_visible();
         }
         if !matches!(*state.stage.lock(), Stage::Loading(t) if t == token) {
             return Ok(());
@@ -673,10 +656,7 @@ fn reveal_capture(app: AppHandle, w: WebviewWindow, token: u64) -> Ui<()> {
         } else {
             w.set_size(*m.size())?;
         }
-        #[cfg(target_os = "macos")]
-        show_picker(&w)?;
-        #[cfg(not(target_os = "macos"))]
-        w.show()?;
+        present_on_desktop(&w)?;
     }
     window(&app, &picker.focus)?.set_focus()?;
     Ok(())
@@ -943,12 +923,25 @@ async fn rename_capture(app: AppHandle, id: i64, name: String) -> Ui<String> {
 }
 
 #[tauri::command]
-async fn open_preview(app: AppHandle, id: i64) -> Ui<()> {
+async fn open_preview(app: AppHandle, ids: Vec<i64>, edit: bool) -> Ui<()> {
     let state = app.state::<Desktop>();
-    let item = state.library.lock().get(id)?;
-    let monitor = match window(&app, "main")?.current_monitor()? {
-        Some(monitor) => monitor,
-        None => capture::pointer_monitor(&app)?,
+    let mut seen = HashSet::new();
+    let items = {
+        let library = state.library.lock();
+        ids.into_iter()
+            .filter(|id| seen.insert(*id))
+            .map(|id| library.get(id))
+            .collect::<Result<Vec<_>>>()?
+    };
+    if items.is_empty() {
+        return Err(anyhow!("캡처를 선택하세요.").into());
+    }
+    cancel(&app, None)?;
+    dismiss_toast(&app, None)?;
+    let main = window(&app, "main")?;
+    let monitor = match main.current_monitor()? {
+        Some(monitor) if main.is_visible()? => monitor,
+        _ => capture::pointer_monitor(&app)?,
     };
     let area = monitor
         .work_area()
@@ -961,7 +954,11 @@ async fn open_preview(app: AppHandle, id: i64) -> Ui<()> {
         }
         None => (
             WebviewWindowBuilder::from_config(&app, window_config(&app, "preview")?)?.build()?,
-            LogicalSize::new((area.width * 0.85).min(1200.), (area.height * 0.85).min(900.)),
+            if cfg!(target_os = "macos") {
+                LogicalSize::new((area.width * 0.72).min(960.), (area.height * 0.72).min(700.))
+            } else {
+                LogicalSize::new((area.width * 0.85).min(1200.), (area.height * 0.85).min(900.))
+            },
         ),
     };
     if !w.is_maximized()? {
@@ -971,16 +968,17 @@ async fn open_preview(app: AppHandle, id: i64) -> Ui<()> {
         ))?;
     }
     center_on_monitor(&w, &monitor)?;
-    *state.preview.lock() = Some(item.clone());
-    app.emit_to("preview", "preview-changed", item)?;
-    w.show()?;
+    let request = Preview { items, edit };
+    *state.preview.lock() = Some(request.clone());
+    app.emit_to("preview", "preview-changed", request)?;
+    present_on_desktop(&w)?;
     center_on_monitor(&w, &monitor)?;
     w.set_focus()?;
     Ok(())
 }
 
 #[tauri::command]
-fn current_preview(state: State<Desktop>) -> Option<Capture> {
+fn current_preview(state: State<Desktop>) -> Option<Preview> {
     state.preview.lock().clone()
 }
 
@@ -989,6 +987,8 @@ fn close_preview(app: AppHandle) -> Ui<()> {
     hide_preview(&app)?;
     let main = window(&app, "main")?;
     if main.is_visible()? {
+        #[cfg(target_os = "macos")]
+        present_on_desktop(&main)?;
         main.set_focus()?;
     }
     Ok(())
@@ -999,56 +999,6 @@ fn hide_preview(app: &AppHandle) -> Result<()> {
         w.hide()?;
         *app.state::<Desktop>().preview.lock() = None;
         app.emit_to("preview", "preview-changed", ())?;
-    }
-    Ok(())
-}
-
-#[tauri::command]
-async fn open_editor(
-    app: AppHandle,
-    capture_id: Option<i64>,
-    capture_ids: Option<Vec<i64>>,
-) -> Ui<()> {
-    let state = app.state::<Desktop>();
-    let mut ids = capture_ids.unwrap_or_else(|| capture_id.into_iter().collect());
-    let mut seen = std::collections::HashSet::new();
-    ids.retain(|id| seen.insert(*id));
-    if ids.is_empty() {
-        return Err(anyhow!("편집할 캡처를 선택하세요.").into());
-    }
-    let captures = {
-        let library = state.library.lock();
-        ids.into_iter()
-            .map(|id| library.get(id))
-            .collect::<Result<Vec<_>>>()?
-    };
-    cancel(&app, None)?;
-    dismiss_toast(&app, None)?;
-    *state.editing.lock() = Some(captures.clone());
-    let w = match app.get_webview_window("editor") {
-        Some(existing) => existing,
-        None => WebviewWindowBuilder::from_config(&app, window_config(&app, "editor")?)?.build()?,
-    };
-    let monitor = capture::pointer_monitor(&app)?;
-    center_on_monitor(&w, &monitor)?;
-    w.show()?;
-    center_on_monitor(&w, &monitor)?;
-    w.set_focus()?;
-    app.emit_to("editor", "edit-capture", captures)?;
-    hide_preview(&app)?;
-    Ok(())
-}
-
-#[tauri::command]
-fn current_edit_capture(state: State<Desktop>) -> Option<Vec<Capture>> {
-    state.editing.lock().clone()
-}
-
-#[tauri::command]
-fn close_editor(app: AppHandle) -> Ui<()> {
-    *app.state::<Desktop>().editing.lock() = None;
-    if let Some(w) = app.get_webview_window("editor") {
-        w.hide()?;
     }
     Ok(())
 }
@@ -1289,15 +1239,26 @@ fn main() {
                 toast_hover: Mutex::new((false, 0)),
                 layouts: Mutex::new(VecDeque::new()),
                 preview: Mutex::new(None),
-                editing: Mutex::new(None),
                 dragging: Mutex::new(None),
                 ocr_tx,
             });
             shortcuts::initial(app.handle());
-            WebviewWindowBuilder::from_config(app.handle(), window_config(app.handle(), "main")?)?
-                .build()?;
+            let main = WebviewWindowBuilder::from_config(
+                app.handle(),
+                window_config(app.handle(), "main")?,
+            )?;
             #[cfg(target_os = "macos")]
-            configure_spaces(app.handle())?;
+            let main = main.inner_size(380., 380.).min_inner_size(360., 340.);
+            main.build()?;
+            #[cfg(target_os = "macos")]
+            {
+                let toast = window(app.handle(), "toast")?;
+                let native = unsafe { &*toast.ns_window()?.cast::<objc2_app_kit::NSWindow>() };
+                use objc2_app_kit::NSWindowCollectionBehavior as Behavior;
+                let mut behavior = native.collectionBehavior();
+                behavior.remove(Behavior::FullScreenPrimary | Behavior::FullScreenNone | Behavior::MoveToActiveSpace);
+                native.setCollectionBehavior(behavior | Behavior::FullScreenAuxiliary | Behavior::CanJoinAllSpaces);
+            }
             #[cfg(target_os = "linux")]
             for label in ["main", "toast"] {
                 sharing::connect_gtk(&window(app.handle(), label)?)?;
@@ -1362,11 +1323,8 @@ fn main() {
                     let _ = cancel(w.app_handle(), None);
                 } else {
                     if w.label() == "preview" {
-                        let _ = hide_preview(w.app_handle());
+                        let _ = w.app_handle().emit_to("preview", "request-close", ());
                         return;
-                    }
-                    if w.label() == "editor" {
-                        *w.app_handle().state::<Desktop>().editing.lock() = None;
                     }
                     let _ = w.hide();
                 }
@@ -1400,9 +1358,6 @@ fn main() {
             open_preview,
             current_preview,
             close_preview,
-            open_editor,
-            current_edit_capture,
-            close_editor,
             save_annotated_capture,
             delete_captures,
             open_folder,
@@ -1410,6 +1365,16 @@ fn main() {
             preferences,
             set_shortcuts
         ])
-        .run(tauri::generate_context!())
-        .expect("SnapContext 실행 실패");
+        .build(tauri::generate_context!())
+        .expect("SnapContext 실행 실패")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                if matches!(*_app.state::<Desktop>().stage.lock(), Stage::Idle) {
+                    if let Err(error) = history(_app) {
+                        notice(_app, error.to_string());
+                    }
+                }
+            }
+        });
 }

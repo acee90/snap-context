@@ -1,7 +1,12 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import {
-    Scan,
+    TextCursor,
+    ScanText,
+    Copy,
+    Maximize2,
+    Minus,
+    Plus,
     ChevronLeft,
     ChevronRight,
     Square,
@@ -15,11 +20,21 @@
     Check,
     X,
   } from '@lucide/svelte';
-  import { invoke, listen, type Capture } from './api';
-
+  import { devicePixelRatio } from 'svelte/reactivity/window';
+  import { getCurrentWindow } from '@tauri-apps/api/window';
+  import { invoke, type Capture } from './api';
+  import TextLayer from './TextLayer.svelte';
   import Thumbnail from './Thumbnail.svelte';
 
-  type Tool = 'rect' | 'arrow' | 'mosaic' | 'number';
+  let { items, edit }: { items: Capture[]; edit: boolean } = $props();
+
+  const tools = [
+    { id: 'rect', label: '사각형', key: 'R', icon: Square },
+    { id: 'arrow', label: '화살표', key: 'A', icon: ArrowUpRight },
+    { id: 'mosaic', label: '모자이크', key: 'M', icon: Grid2x2 },
+    { id: 'number', label: '번호', key: 'N', icon: Hash },
+  ] as const;
+  type Tool = typeof tools[number]['id'];
   type ShapeAnnotation = {
     type: 'rect' | 'arrow' | 'mosaic';
     x1: number;
@@ -56,12 +71,85 @@
 
   let loadSeq = 0;
   let activePointer: number | null = null;
-  let baseCanvas: HTMLCanvasElement | null = null;
+  let baseImage: HTMLImageElement | null = null;
   let baseImageData: ImageData | null = null;
 
+  const hasMosaic = $derived(annotations.some(item => item.type === 'mosaic'));
   const nextStepNumber = $derived(
     annotations.filter((item) => item.type === 'number').length + 1,
   );
+
+  let textMode = $state(true);
+  let textLayer = $state<TextLayer>();
+  let selection = $state('');
+  let status = $state('');
+  let failed = $state(false);
+  let discard = $state<HTMLDialogElement>();
+  let afterDiscard = $state<(() => void) | undefined>();
+  let finished = false;
+  const mod = navigator.platform.includes('Mac') ? '⌘' : 'Ctrl+';
+
+  export function setEditing(editing: boolean) {
+    if (saving || draft) return;
+    textMode = !editing;
+    selection = '';
+    document.getSelection()?.removeAllRanges();
+  }
+
+  function chooseTool(value: Tool) {
+    setEditing(true);
+    tool = value;
+  }
+
+  const zoomSteps = [10, 25, 50, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400];
+  const zoomKey = 'snapcontext.preview.zoom';
+  const fit = 0;
+  let zoom = $state(initialZoom());
+  let viewport = $state<HTMLDivElement>();
+  let page = $state<HTMLDivElement>();
+  const density = $derived(devicePixelRatio.current || 1);
+
+  function initialZoom() {
+    try {
+      const saved = localStorage.getItem(zoomKey);
+      if (saved === 'fit') return fit;
+      if (zoomSteps.includes(Number(saved))) return Number(saved);
+    } catch { /* The preview also works without persistent storage. */ }
+    return 100;
+  }
+
+  async function changeZoom(next: number, pointer?: WheelEvent) {
+    if (next === zoom || !viewport || !page || draft) return;
+    const view = viewport.getBoundingClientRect();
+    const before = page.getBoundingClientRect();
+    const x = pointer?.clientX ?? view.left + viewport.clientWidth / 2;
+    const y = pointer?.clientY ?? view.top + viewport.clientHeight / 2;
+    const anchorX = Math.max(0, Math.min(1, (x - before.left) / before.width));
+    const anchorY = Math.max(0, Math.min(1, (y - before.top) / before.height));
+    zoom = next;
+    try {
+      localStorage.setItem(zoomKey, zoom === fit ? 'fit' : String(zoom));
+    } catch { /* Keep the session setting. */ }
+    await tick();
+    if (!viewport || !page) return;
+    const after = page.getBoundingClientRect();
+    viewport.scrollBy(after.left + after.width * anchorX - x, after.top + after.height * anchorY - y);
+  }
+
+  function stepZoom(direction: number, pointer?: WheelEvent) {
+    if (!capture || !page) return;
+    const current = zoom || Math.round(page.getBoundingClientRect().width * density * 100 / capture.width);
+    const value = direction > 0
+      ? zoomSteps.find(step => step > current)
+      : [...zoomSteps].reverse().find(step => step < current);
+    if (value !== undefined) void changeZoom(value, pointer);
+  }
+
+  function wheelZoom(event: WheelEvent) {
+    if (!(event.ctrlKey || event.metaKey) || !event.deltaY) return;
+    event.preventDefault();
+    stepZoom(-event.deltaY, event);
+  }
 
   type Page = {
     item: Capture;
@@ -74,12 +162,6 @@
   let strip = $state<HTMLDivElement>();
   const batch = $derived(pages.length > 1);
 
-  function begin(items: Capture[]) {
-    if (!items.length || saving) return;
-    pages = items.map(item => ({ item, marks: [], redo: [] }));
-    void loadCapture(0);
-  }
-
   function remember() {
     const page = pages[index];
     if (page.marks !== annotations) page.copy = undefined;
@@ -88,7 +170,7 @@
   }
 
   function navigate(next: number) {
-    if (saving || draft || next < 0 || next >= pages.length) return;
+    if (saving || draft || next === index || next < 0 || next >= pages.length) return;
     remember();
     void loadCapture(next);
   }
@@ -98,6 +180,9 @@
     const { item, marks, redo } = pages[next];
     const seq = ++loadSeq;
     capture = item;
+    selection = status = '';
+    failed = false;
+    viewport?.scrollTo(0, 0);
     ready = false;
     loading = true;
     error = '';
@@ -107,6 +192,7 @@
     draft = null;
     activePointer = null;
     baseImageData = null;
+    baseImage = null;
     try {
       const bytes = await invoke<ArrayBuffer>('preview_capture', { id: item.id });
       if (seq !== loadSeq) return;
@@ -118,13 +204,7 @@
         if (seq !== loadSeq) return;
         const w = img.naturalWidth;
         const h = img.naturalHeight;
-        if (!baseCanvas) baseCanvas = document.createElement('canvas');
-        baseCanvas.width = w;
-        baseCanvas.height = h;
-        const bctx = baseCanvas.getContext('2d', { willReadFrequently: true });
-        if (!bctx) throw new Error('캔버스를 초기화할 수 없습니다.');
-        bctx.clearRect(0, 0, w, h);
-        bctx.drawImage(img, 0, 0);
+        baseImage = img;
         ready = true;
         loading = false;
         await tick();
@@ -149,8 +229,16 @@
     block: number,
     isDraft: boolean,
   ) {
-    if (!baseCanvas) return;
-    baseImageData ??= baseCanvas.getContext('2d')!.getImageData(0, 0, baseCanvas.width, baseCanvas.height);
+    if (!baseImage) return;
+    // Only mosaics need an extra full-resolution copy of the raw pixels.
+    if (!baseImageData) {
+      const source = document.createElement('canvas');
+      source.width = baseImage.naturalWidth;
+      source.height = baseImage.naturalHeight;
+      const ctx = source.getContext('2d')!;
+      ctx.drawImage(baseImage, 0, 0);
+      baseImageData = ctx.getImageData(0, 0, source.width, source.height);
+    }
     const { width: imgW, height: imgH, data } = baseImageData;
     const rx = Math.max(0, Math.floor(Math.min(item.x1, item.x2)));
     const ry = Math.max(0, Math.floor(Math.min(item.y1, item.y2)));
@@ -281,7 +369,7 @@
   function draw() {
     cancelAnimationFrame(drawFrame);
     drawFrame = 0;
-    if (!canvas || !baseCanvas) return;
+    if (!canvas || !baseImage) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     const w = canvas.width;
@@ -290,7 +378,7 @@
     const mosaicBlock = Math.max(8, Math.round(11 * scale));
 
     ctx.clearRect(0, 0, w, h);
-    ctx.drawImage(baseCanvas, 0, 0);
+    ctx.drawImage(baseImage, 0, 0);
 
     for (const item of annotations) {
       if (item.type === 'mosaic') drawMosaicRegion(ctx, item, mosaicBlock, false);
@@ -324,7 +412,7 @@
   }
 
   function onPointerDown(e: PointerEvent) {
-    if (!canvas || !capture || loading || saving || e.button !== 0 || !e.isPrimary) return;
+    if (textMode || !canvas || !capture || !ready || loading || saving || e.button !== 0 || !e.isPrimary) return;
     const pt = canvasPoint(e);
     if (tool === 'number') {
       annotations = [...annotations, { type: 'number', x: pt.x, y: pt.y, color }];
@@ -397,11 +485,32 @@
     draw();
   }
 
-  async function close() {
-    if (saving) return;
-    draft = null;
-    activePointer = null;
-    await invoke('close_editor');
+  export function hasChanges() {
+    return !finished && pages.some((page, i) => (i === index ? annotations : page.marks).length > 0);
+  }
+
+  async function finish(copyIds?: number[]) {
+    finished = true;
+    try {
+      if (copyIds) await invoke('open_history', { copyIds });
+      else await invoke('close_preview');
+    } catch (e) {
+      finished = false;
+      error = String(e);
+    }
+  }
+
+  export function requestClose(replace?: () => void) {
+    if (saving || discard?.open) return;
+    if (draft) {
+      draft = null;
+      activePointer = null;
+      draw();
+    } else if (hasChanges()) {
+      afterDiscard = replace;
+      discard?.showModal();
+    } else if (replace) replace();
+    else void finish();
   }
 
   async function encodeImage() {
@@ -428,8 +537,7 @@
           headers: { 'x-capture-id': String(page.item.id), 'x-save-mode': 'batch-copy' },
         });
       }
-      await invoke('open_history', { copyIds: pages.map(p => p.copy!.id) });
-      await invoke('close_editor');
+      await finish(pages.map(p => p.copy!.id));
     } catch (e) {
       const completed = pages.filter(p => p.copy).length;
       error = completed + '/' + pages.length + '장 저장됨 · ' + String(e);
@@ -440,16 +548,15 @@
 
   async function save(asCopy: boolean) {
     if (batch) return saveBatch();
-    if (!capture || !ready || saving || !canvas) return;
+    if (!capture || !ready || saving || draft || !canvas) return;
     saving = true;
     error = '';
     try {
       if (!asCopy && annotations.length === 0) {
         await invoke('copy_capture', { id: capture.id });
-        await invoke('close_editor');
+        await finish();
         return;
       }
-      draft = null;
       const bytes = await encodeImage();
       await invoke<Capture>('save_annotated_capture', bytes, {
         headers: {
@@ -457,7 +564,7 @@
           'x-save-mode': asCopy ? 'copy' : 'overwrite',
         },
       });
-      await invoke('close_editor');
+      await finish();
     } catch (e) {
       error = String(e);
     } finally {
@@ -466,117 +573,148 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (saving) return;
-    if (batch && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    if (saving || discard?.open || e.isComposing || e.altKey) return;
+    const shortcut = e.ctrlKey || e.metaKey;
+    const key = e.code.startsWith('Key') ? e.code.slice(3).toLowerCase() : e.key.toLowerCase();
+    if (shortcut) {
+      if (key === 'c' && selection) {
+        if (!e.repeat) void textLayer?.copy();
+      } else if (key === 'z') {
+        if (e.shiftKey) redo();
+        else undo();
+      } else if (key === 'y') redo();
+      else if (key === 's') void save(e.shiftKey);
+      else if (key === '0') void changeZoom(100);
+      else if (['+', '=', '-'].includes(key)) stepZoom(key === '-' ? -1 : 1);
+      else return;
+      e.preventDefault();
+      return;
+    }
+    if (e.target instanceof HTMLSelectElement && [' ', 'ArrowLeft', 'ArrowRight', 'Enter'].includes(e.key)) return;
+    if (e.key === 'Escape' || e.key === ' ') {
+      e.preventDefault();
+      if (!e.repeat) requestClose();
+    } else if (batch && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
       e.preventDefault();
       navigate(index + (e.key === 'ArrowLeft' ? -1 : 1));
-      return;
-    }
-    if (e.key === 'Escape') {
+    } else if (e.key === 'Enter') {
+      if (e.target instanceof HTMLButtonElement && e.target.matches(':focus-visible') && !e.shiftKey) return;
       e.preventDefault();
-      if (draft) {
-        draft = null;
-        activePointer = null;
-        draw();
-      } else {
-        void close();
-      }
-      return;
+      if (!e.repeat) void save(e.shiftKey);
+    } else if (!e.repeat && !draft) {
+      if (key === 'e') setEditing(textMode);
+      if (key === 't') void textLayer?.copy(true);
+      const next = tools.find(t => t.key.toLowerCase() === key);
+      if (next) chooseTool(next.id);
+      const swatch = swatches.find(s => s.key === key);
+      if (swatch) color = swatch.value;
     }
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
-      e.preventDefault();
-      if (e.shiftKey) redo();
-      else undo();
-      return;
-    }
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
-      e.preventDefault();
-      redo();
-      return;
-    }
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
-      e.preventDefault();
-      void save(e.shiftKey);
-      return;
-    }
-    if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      e.preventDefault();
-      void save(e.shiftKey);
-      return;
-    }
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-    const k = e.key.toLowerCase();
-    if (k === 'r') tool = 'rect';
-    else if (k === 'a') tool = 'arrow';
-    else if (k === 'm') tool = 'mosaic';
-    else if (k === 'n') tool = 'number';
-    else if (k === '1') color = swatches[0].value;
-    else if (k === '2') color = swatches[1].value;
-    else if (k === '3') color = swatches[2].value;
   }
 
   onMount(() => {
-    let received = false;
-    const sub = listen<Capture[]>('edit-capture', ({ payload }) => {
-      received = true;
-      begin(payload);
-    });
-    void sub.then(() => invoke<Capture[] | null>('current_edit_capture')).then(items => {
-      if (!received && items) begin(items);
-    });
+    setEditing(edit);
+    pages = items.map(item => ({ item, marks: [], redo: [] }));
+    void loadCapture(0);
+    window.addEventListener('wheel', wheelZoom, { passive: false });
     return () => {
+      loadSeq++;
       cancelAnimationFrame(drawFrame);
-      void sub.then((off) => off());
+      window.removeEventListener('wheel', wheelZoom);
     };
   });
 </script>
 
 <svelte:window onkeydown={onKey} />
-<main class="shell editor-shell">
-  <header class="titlebar" data-tauri-drag-region>
-    <div class="editor-title-meta" data-tauri-drag-region>
-      <span class="wordmark" data-tauri-drag-region>
-        <span class="brand-icon"><Scan size={20} strokeWidth={2.3} /></span>
-        <span class="editor-filename" title={capture?.name ?? '빠른 주석'}>
-          {capture?.name ?? '빠른 주석'}
-        </span>
-      </span>
-      {#if capture}
-        <span class="editor-pill">{capture.width} × {capture.height}</span>
-      {/if}
-      {#if annotations.length > 0}
-        <span class="editor-pill accent">{annotations.length}개 주석</span>
-      {/if}
+<main class="shell history-shell" aria-label="캡처 미리보기 및 편집">
+  <header class="editor-toolbar" data-tauri-drag-region>
+    <div class="editor-tool-group" role="group" aria-label="선택 및 주석 도구">
+      <button class="editor-tool-btn" class:active={textMode} aria-pressed={textMode}
+        title="텍스트 선택 (E)" aria-label="텍스트 선택" onclick={() => setEditing(false)}>
+        <TextCursor size={16} /><span>텍스트</span>
+      </button>
+      {#each tools as t}
+        {@const active = !textMode && tool === t.id}
+        <button class="editor-tool-btn" class:active aria-pressed={active}
+          aria-label={t.label} title={t.label + ' (' + t.key + ')'} onclick={() => chooseTool(t.id)}>
+          <t.icon size={16} /><span>{t.label}{t.id === 'number' ? ' ' + nextStepNumber : ''}</span>
+        </button>
+      {/each}
     </div>
-    <div class="window-actions">
+    <div class="editor-divider" aria-hidden="true"></div>
+
+    <div class="editor-color-group" role="group" aria-label="주석 색상">
+      {#each swatches as swatch (swatch.value)}
+        <button
+          class="editor-swatch"
+          class:active={color === swatch.value}
+          style:background={swatch.value}
+          aria-label={`${swatch.label} (${swatch.key})`}
+          aria-pressed={color === swatch.value}
+          title={`${swatch.label} (${swatch.key})`}
+          onclick={() => (color = swatch.value)}
+        ></button>
+      {/each}
+    </div>
+
+    <div class="editor-divider" aria-hidden="true"></div>
+
+    <div class="editor-tool-group">
       <button
         class="icon"
-        title="닫기 (Esc)"
-        aria-label="편집기 닫기"
-        disabled={saving}
-        onclick={() => void close()}><X size={17} /></button
+        title={`실행 취소 (${mod}Z)`}
+        aria-label="실행 취소"
+        disabled={!annotations.length || saving}
+        onclick={undo}><Undo2 size={15} /></button
       >
+      <button
+        class="icon"
+        title={`다시 실행 (${mod}Shift+Z)`}
+        aria-label="다시 실행"
+        disabled={!undone.length || saving}
+        onclick={redo}><Redo2 size={15} /></button
+      >
+      <button
+        class="icon"
+        title="주석 초기화"
+        aria-label="주석 초기화"
+        disabled={!annotations.length || saving}
+        onclick={resetAll}><RotateCcw size={15} /></button
+      >
+    </div>
+
+    <span class="editor-filename" data-tauri-drag-region title={capture?.name}>{capture?.name}</span>
+    <div class="window-actions">
+      <button class="icon" aria-label="창 최대화 또는 복원" title="최대화 또는 복원"
+        onclick={() => getCurrentWindow().toggleMaximize()}><Maximize2 size={15} /></button>
+      <button class="icon" aria-label="미리보기 닫기" title="닫기 (Esc)" disabled={saving}
+        onclick={() => requestClose()}><X size={16} /></button>
     </div>
   </header>
 
-  <div class="editor-stage">
+  <div class="capture-preview-image" bind:this={viewport}>
     {#if loading}
-      <p class="editor-status" role="status">캡처를 불러오는 중…</p>
+      <p role="status">캡처를 불러오는 중…</p>
     {:else if error && !ready}
-      <p class="editor-status editor-error" role="status">{error}</p>
-    {:else if !capture}
-      <p class="editor-status" role="status">편집할 캡처를 선택하세요.</p>
+      <p role="alert">{error}</p>
+    {:else if capture && ready}
+      {@const aspect = capture.width / capture.height}
+      <div class="preview-page" bind:this={page}
+        style:width={zoom === fit
+          ? `min(100cqw, ${aspect * 100}cqh)`
+          : `${capture.width * zoom / (100 * density)}px`}
+        style:aspect-ratio={aspect}>
+        <canvas bind:this={canvas} class="editor-canvas" aria-label={capture.name}
+          class:stamp-cursor={tool === 'number'}
+          onpointerdown={onPointerDown} onpointermove={onPointerMove}
+          onpointerup={onPointerUp} onpointercancel={onPointerCancel}></canvas>
+        {#if !saving}
+          {#key capture.id}
+            <TextLayer bind:this={textLayer} item={capture} active={textMode}
+              bind:selection bind:status bind:failed />
+          {/key}
+        {/if}
+      </div>
     {/if}
-    <canvas
-      bind:this={canvas}
-      class="editor-canvas"
-      class:hidden={!ready || loading}
-      class:stamp-cursor={tool === 'number'}
-      onpointerdown={onPointerDown}
-      onpointermove={onPointerMove}
-      onpointerup={onPointerUp}
-      onpointercancel={onPointerCancel}
-    ></canvas>
   </div>
 
   {#if error && ready}
@@ -606,89 +744,35 @@
       <button class="icon" disabled={saving || index === pages.length - 1} aria-label="다음 캡처" onclick={() => navigate(index + 1)}><ChevronRight size={17} /></button>
     </nav>
   {/if}
-  <footer class="editor-toolbar">
-    <div class="editor-tool-group" role="group" aria-label="주석 도구">
-      <button
-        class="editor-tool-btn"
-        class:active={tool === 'rect'}
-        aria-pressed={tool === 'rect'}
-        title="사각형 (R)"
-        onclick={() => (tool = 'rect')}
-      >
-        <Square size={15} /><span>사각형</span><kbd>R</kbd>
-      </button>
-      <button
-        class="editor-tool-btn"
-        class:active={tool === 'arrow'}
-        aria-pressed={tool === 'arrow'}
-        title="화살표 (A)"
-        onclick={() => (tool = 'arrow')}
-      >
-        <ArrowUpRight size={15} /><span>화살표</span><kbd>A</kbd>
-      </button>
-      <button
-        class="editor-tool-btn"
-        class:active={tool === 'mosaic'}
-        aria-pressed={tool === 'mosaic'}
-        title="모자이크 (M)"
-        onclick={() => (tool = 'mosaic')}
-      >
-        <Grid2x2 size={15} /><span>모자이크</span><kbd>M</kbd>
-      </button>
-      <button
-        class="editor-tool-btn"
-        class:active={tool === 'number'}
-        aria-pressed={tool === 'number'}
-        title="번호 스탬프 (N)"
-        onclick={() => (tool = 'number')}
-      >
-        <Hash size={15} /><span>번호 #{nextStepNumber}</span><kbd>N</kbd>
-      </button>
+
+  <div class="capture-preview-footer">
+    <div class="preview-zoom" role="group" aria-label="미리보기 배율">
+      <button aria-label="축소" title="축소" disabled={zoom === zoomSteps[0]}
+        onclick={() => stepZoom(-1)}><Minus size={15} /></button>
+      <select aria-label="배율" value={zoom} onchange={(e) => {
+        void changeZoom(Number(e.currentTarget.value));
+        e.currentTarget.blur();
+      }}>
+        <option value={fit}>맞춤</option>
+        {#each zoomSteps as step}
+          <option value={step}>{step}%</option>
+        {/each}
+      </select>
+      <button aria-label="확대" title="확대" disabled={zoom === zoomSteps[zoomSteps.length - 1]}
+        onclick={() => stepZoom(1)}><Plus size={15} /></button>
     </div>
-
-    <div class="editor-divider" aria-hidden="true"></div>
-
-    <div class="editor-color-group" role="group" aria-label="주석 색상">
-      {#each swatches as swatch (swatch.value)}
-        <button
-          class="editor-swatch"
-          class:active={color === swatch.value}
-          style:background={swatch.value}
-          aria-label={`${swatch.label} (${swatch.key})`}
-          aria-pressed={color === swatch.value}
-          title={`${swatch.label} (${swatch.key})`}
-          onclick={() => (color = swatch.value)}
-        ></button>
-      {/each}
-    </div>
-
-    <div class="editor-divider" aria-hidden="true"></div>
-
-    <div class="editor-tool-group">
-      <button
-        class="icon"
-        title="실행 취소 (Ctrl+Z)"
-        aria-label="실행 취소"
-        disabled={!annotations.length || saving}
-        onclick={undo}><Undo2 size={15} /></button
-      >
-      <button
-        class="icon"
-        title="다시 실행 (Ctrl+Shift+Z)"
-        aria-label="다시 실행"
-        disabled={!undone.length || saving}
-        onclick={redo}><Redo2 size={15} /></button
-      >
-      <button
-        class="icon"
-        title="주석 초기화"
-        aria-label="주석 초기화"
-        disabled={!annotations.length || saving}
-        onclick={resetAll}><RotateCcw size={15} /></button
-      >
-    </div>
-
+    {#if capture}<small>{capture.width} × {capture.height}</small>{/if}
+    <span class="preview-status" role="status" title={status || selection}
+      class:error={failed}>{status || selection}</span>
     <div class="editor-actions">
+      <button class="quiet editor-copy-btn" class:selection-copy={selection}
+        disabled={!textLayer || saving}
+        title={selection ? `선택한 텍스트 복사 (${mod}C)` : hasMosaic
+          ? '모자이크로 가린 부분을 포함한 원본 텍스트 복사 (T)'
+          : '원본의 전체 텍스트 복사 (T)'}
+        onmousedown={(e) => e.preventDefault()} onclick={() => void textLayer?.copy()}>
+        <ScanText size={15} />{selection ? '선택 복사' : hasMosaic ? '원본 글자 복사' : '텍스트 복사'}
+      </button>
       {#if batch}
         <button class="primary" disabled={saving || loading || !!draft} onclick={saveBatch}
           title="모두 사본으로 저장하고 최근 캡처에서 함께 선택 (Enter)">
@@ -696,23 +780,38 @@
           {saving ? pages.filter(p => p.copy).length + '/' + pages.length + '장 저장 중' : '전체 사본 저장'}
         </button>
       {:else}
-      <button
-        class="quiet editor-copy-btn"
-        disabled={!capture || !ready || saving}
-        title="사본으로 저장 및 복사 (Shift+Enter)"
-        onclick={() => void save(true)}
-      >
-        <CopyPlus size={14} /><span>사본 저장</span>
-      </button>
-      <button
-        class="primary"
-        disabled={!capture || !ready || saving}
-        title="덮어쓰기 저장 및 복사 (Enter)"
-        onclick={() => void save(false)}
-      >
-        <Check size={15} /><span>{saving ? '저장 중' : '복사 · 저장'}</span>
-      </button>
+        <button class="quiet editor-copy-btn" disabled={!ready || saving || !!draft}
+          title="사본으로 저장 및 복사 (Shift+Enter)" aria-label="사본 저장" onclick={() => void save(true)}>
+          <CopyPlus size={15} /><span>사본 저장</span>
+        </button>
+        <button class="primary" disabled={!ready || saving || !!draft}
+          title={annotations.length ? '덮어쓰기 저장 및 복사 (Enter)' : '이미지 복사 (Enter)'}
+          onclick={() => void save(false)}>
+          {#if annotations.length}<Check size={15} />{:else}<Copy size={15} />{/if}
+          {saving ? '처리 중…' : annotations.length ? '저장 및 복사' : '이미지 복사'}
+        </button>
       {/if}
     </div>
-  </footer>
+    <button class="preview-resize" aria-label="창 크기 조절" title="드래그하여 창 크기 조절"
+      onpointerdown={(event) => {
+        if (event.button === 0) void getCurrentWindow().startResizeDragging('SouthEast');
+      }}
+      onclick={(event) => { if (event.detail === 0) void getCurrentWindow().toggleMaximize(); }}>
+      <svg width="14" height="14" aria-hidden="true" viewBox="0 0 14 14">
+        <path d="M2 12 12 2M7 12 12 7" stroke="currentColor" stroke-width="1.5" />
+      </svg>
+    </button>
+  </div>
+
+  <dialog class="discard-dialog" bind:this={discard} aria-labelledby="discard-title">
+    <h2 id="discard-title">{afterDiscard ? '주석을 버리고 다른 캡처를 열까요?' : '주석을 저장하지 않고 닫을까요?'}</h2>
+    <div class="editor-actions">
+      <button class="quiet" onclick={() => discard?.close()}>계속 편집</button>
+      <button class="primary" onclick={() => {
+        discard?.close();
+        if (afterDiscard) afterDiscard();
+        else void finish();
+      }}>{afterDiscard ? '버리고 열기' : '저장하지 않고 닫기'}</button>
+    </div>
+  </dialog>
 </main>

@@ -188,7 +188,7 @@
         onpointerdown={(e) => e.stopPropagation()}
         onclick={(e) => {
           e.stopPropagation();
-          if (shot) void invoke('open_editor', { captureId: shot.id });
+          if (shot) void invoke('open_preview', { ids: [shot.id], edit: true });
         }}
       >
         <Pencil size={12} /> <span>편집</span>

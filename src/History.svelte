@@ -8,17 +8,16 @@
     Search,
     FolderOpen,
     Layers2,
-    MousePointerSquareDashed,
+    Grid3x3,
+    ChevronDown,
     Check,
     Copy,
     ScanText,
-    Clock3,
     Bookmark,
     BookmarkCheck,
     Pencil,
     PenLine,
     Trash2,
-    Grip,
     ChevronRight,
     Keyboard,
     Image as ImageIcon,
@@ -28,6 +27,7 @@
     listen,
     dateGroup,
     localTime,
+    deletionLabel,
     displayKeys,
     type Capture,
     type Preferences,
@@ -36,9 +36,9 @@
   import Settings from './Settings.svelte';
 
   const sizes = [
-    { value: 'small', label: '작게' },
-    { value: 'medium', label: '보통' },
-    { value: 'large', label: '크게' },
+    { value: 'small', label: '작게 · 이름만' },
+    { value: 'medium', label: '보통 · 시간과 보관 상태' },
+    { value: 'large', label: '크게 · 앱과 해상도까지' },
   ] as const;
   type GridSize = (typeof sizes)[number]['value'];
   type Marquee = {
@@ -51,6 +51,11 @@
     additive: boolean;
   };
   const gridSizeKey = 'snapcontext.history.grid-size';
+
+  let now = $state(Math.floor(Date.now() / 1000));
+  function updateClock() {
+    now = Math.floor(Date.now() / 1000);
+  }
 
   let shots = $state<Capture[]>([]),
     selection = $state<number[]>([]),
@@ -179,6 +184,7 @@
     } catch {
       // The default still works when storage is unavailable.
     }
+    const clock = setInterval(updateClock, 60_000);
     const subscriptions = [
       listen('library-changed', () => {
         void run(refresh);
@@ -202,6 +208,7 @@
       await Promise.all([loadPrefs(), refresh()]);
     });
     return () => {
+      clearInterval(clock);
       clearTimeout(messageTimer);
       clearTimeout(ocrSearchTimer);
       cancelAnimationFrame(scrollFrame);
@@ -563,11 +570,11 @@
   function editSelection() {
     const captureIds = shots.filter(s => selected.has(s.id)).map(s => s.id);
     closeContextMenu();
-    void run(() => invoke('open_editor', { captureIds }));
+    void run(() => invoke('open_preview', { ids: captureIds, edit: true }));
   }
   function openEditor(item: Capture) {
     closeContextMenu(false);
-    void run(() => invoke('open_editor', { captureId: item.id }));
+    void run(() => invoke('open_preview', { ids: [item.id], edit: true }));
   }
   function captureAt(target: Element) {
     const id = Number(target.closest<HTMLElement>('[data-capture-id]')?.dataset.captureId);
@@ -650,7 +657,7 @@
       return;
     }
     if (
-      e.key.toLowerCase() === 't' &&
+      (e.code === 'KeyT' || e.key.toLowerCase() === 't') &&
       !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
       !marquee && !gesture?.dragged
     ) {
@@ -666,7 +673,7 @@
       }
       return;
     }
-    if (e.key === ' ' && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+    if (e.key === ' ' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
       if (!(e.target instanceof Element)) return;
       if (e.target.matches('[role="checkbox"]:focus-visible')) return;
       const hovered = collection?.querySelector("[data-capture-id]:hover");
@@ -676,7 +683,7 @@
           : undefined);
       if (item) {
         e.preventDefault();
-        void run(() => invoke('open_preview', { id: item.id }));
+        if (!e.repeat) void run(() => invoke('open_preview', { ids: [item.id], edit: false }));
       }
       return;
     }
@@ -698,7 +705,8 @@
       void deleteSelected();
       return;
     }
-    if (e.key === '/' && !e.metaKey && !e.ctrlKey) {
+    if ((e.key === '/' && !e.metaKey && !e.ctrlKey) ||
+        ((e.metaKey || e.ctrlKey) && e.code === 'KeyF')) {
       e.preventDefault();
       search?.focus();
     }
@@ -717,6 +725,7 @@
 <svelte:window
   onkeydown={onKey}
   onfocus={() => {
+    updateClock();
     if (loaded) void run(refresh);
   }}
   onpointerdown={(e) => {
@@ -730,10 +739,55 @@
   ondrop={(e) => e.preventDefault()}
 />
 <main class="shell history-shell">
-  <header class="titlebar" data-tauri-drag-region>
-    <span class="wordmark" data-tauri-drag-region
-      ><span class="brand-icon"><Scan size={20} strokeWidth={2.3} /></span> SnapContext</span
-    >
+  <header class="titlebar library-bar" data-tauri-drag-region>
+    <span class="wordmark" data-tauri-drag-region title="SnapContext">
+      <span class="brand-icon"><Scan size={19} strokeWidth={2.3} /></span>
+      {#if settings}SnapContext{/if}
+    </span>
+    {#if !settings}
+      <div class="search">
+        <Search size={16} aria-hidden="true" />
+        <input
+          bind:this={search}
+          type="search"
+          aria-label="캡처 검색"
+          placeholder="캡처 검색"
+          title="파일명, 앱, 날짜, 본문 텍스트 검색 (/)"
+          bind:value={query}
+          oninput={() => {
+            clearSelection();
+          }}
+        />
+        {#if query}
+          <button
+            class="icon small"
+            aria-label="검색 지우기"
+            onclick={() => {
+              query = '';
+              clearSelection();
+              search?.focus();
+            }}><X size={14} /></button
+          >
+        {:else}
+          <kbd aria-hidden="true">/</kbd>
+        {/if}
+      </div>
+      <label class="size-control" title={'썸네일 크기 · ' + sizes.find(s => s.value === gridSize)?.label}>
+        <Grid3x3 size={16} /><ChevronDown size={12} />
+        <select aria-label="썸네일 크기" value={gridSize}
+          onchange={(e) => {
+            setGridSize(e.currentTarget.value as GridSize);
+            e.currentTarget.blur();
+          }}>
+          {#each sizes as { value, label }}
+            <option value={value}>{label}</option>
+          {/each}
+        </select>
+      </label>
+      <button class="primary" disabled={starting} onclick={capture}>
+        <Plus size={15} />{starting ? '여는 중' : '새 캡처'}
+      </button>
+    {/if}
     <div class="window-actions">
       <button
         class:active={settings}
@@ -762,55 +816,11 @@
       }}
     />
   {:else}
-    <div class="history-head">
-      <div class="heading-row">
-        <div class="heading-title">
-          <h1>최근 캡처</h1>
-          <span class="count">{shots.length}장</span>
-        </div>
-        <button class="primary" disabled={starting} onclick={capture}
-          ><Plus size={16} />{starting ? '여는 중' : '새 캡처'}</button
-        >
-      </div>
-      <div class="history-tools">
-        <div class="search">
-          <Search size={16} aria-hidden="true" />
-          <input
-            bind:this={search}
-            type="search"
-            aria-label="캡처 검색"
-            placeholder="파일명, 앱, 날짜, 본문 텍스트 검색"
-            bind:value={query}
-            oninput={() => {
-              clearSelection();
-            }}
-          />
-          {#if query}
-            <button
-              class="icon small"
-              aria-label="검색 지우기"
-              onclick={() => {
-                query = '';
-                clearSelection();
-                search?.focus();
-              }}><X size={14} /></button
-            >
-          {:else}
-            <kbd aria-hidden="true">/</kbd>
-          {/if}
-        </div>
-        <div class="size-control" role="group" aria-label="썸네일 크기">
-          {#each sizes as { value, label } (value)}
-            <button aria-pressed={gridSize === value} onclick={() => setGridSize(value)}>
-              {label}
-            </button>
-          {/each}
-        </div>
-      </div>
-      {#if prefs.warning}<button class="warning" onclick={() => (settings = true)}
-          >{prefs.warning}<ChevronRight size={14} /></button
-        >{/if}
-    </div>
+    {#if prefs.warning}
+      <button class="warning" onclick={() => (settings = true)}>
+        {prefs.warning}<ChevronRight size={14} />
+      </button>
+    {/if}
     <div class="collection-wrap">
       <div
         class="collection"
@@ -866,6 +876,11 @@
               </div>
               <div class="grid">
                 {#each items as item (item.id)}
+                  {@const capturedAt = localTime(item.createdAt)}
+                  {@const resolution = item.width + ' × ' + item.height}
+                  {@const retention = item.deleteAt === null
+                    ? '자동 삭제 제외'
+                    : '자동 삭제 · ' + localTime(item.deleteAt, true)}
                   <article
                     class="card"
                     class:selected={selected.has(item.id)}
@@ -920,35 +935,42 @@
                           />
                         </div>
                       {:else}
-                        <button class="caption-select" title={item.name} aria-pressed={selected.has(item.id)} onclick={(e) => toggle(item.id, e)}>{item.name}</button>
+                        <button
+                          class="caption-select"
+                          title={[item.name, item.app, capturedAt, resolution, retention]
+                            .filter(Boolean).join(' · ')}
+                          aria-pressed={selected.has(item.id)}
+                          onclick={(e) => toggle(item.id, e)}
+                        >{item.name}</button>
                       {/if}
-                      <small class="capture-meta">
-                        <time datetime={new Date(item.createdAt * 1000).toISOString()}>
-                          {localTime(item.createdAt)}
-                        </time>
-                        <span aria-hidden="true">·</span>
-                        <span class="capture-source" title={item.app}>
-                          {item.app || item.width + ' × ' + item.height}
-                        </span>
-                      </small>
+                      {#if gridSize === 'large'}
+                        <small class="capture-details">
+                          <span title={item.app}>{item.app || '앱 미상'}</span>
+                          <span>{resolution}</span>
+                        </small>
+                      {/if}
+                      {#if gridSize !== 'small'}
+                        <small class="capture-meta">
+                          <time datetime={new Date(item.createdAt * 1000).toISOString()}
+                            title={item.app || resolution}>
+                            {capturedAt}
+                          </time>
+                          {#if item.deleteAt !== null}
+                            <time class="deadline" datetime={new Date(item.deleteAt * 1000).toISOString()}
+                              title={retention}>
+                              {deletionLabel(item.deleteAt, now)}
+                            </time>
+                          {:else}
+                            <span class="deadline kept" title={retention}>
+                              <BookmarkCheck size={11} aria-hidden="true" /> 보관 중
+                            </span>
+                          {/if}
+                        </small>
+                      {/if}
                       {#if query.trim() && ocrMatches[String(item.id)]}
                         <small class="ocr-snippet" title={ocrMatches[String(item.id)]}>
                           <ScanText size={11} aria-hidden="true" />
                           <span>{ocrMatches[String(item.id)]}</span>
-                        </small>
-                      {/if}
-                      {#if item.deleteAt !== null}
-                        {@const deadline = localTime(item.deleteAt, true)}
-                        <small class="deadline" title={'자동 삭제 · ' + deadline}>
-                          <Clock3 size={11} aria-hidden="true" />
-                          <span class="deadline-label">자동 삭제</span>
-                          <time class="capture-source" datetime={new Date(item.deleteAt * 1000).toISOString()}>
-                            {deadline}
-                          </time>
-                        </small>
-                      {:else}
-                        <small class="deadline kept" title="보관 중 · 자동 삭제 제외">
-                          <BookmarkCheck size={11} aria-hidden="true" /> 보관 중
                         </small>
                       {/if}
                     </div>
@@ -978,55 +1000,56 @@
         onclick={() => (message = '')}><X size={13} /></button
       >
     </div>{/if}
-  <footer class:selection-bar={!settings && selection.length > 0}>
-    {#if !settings && selection.length}
-      <button class="icon" title="모두 선택 해제" aria-label="모두 선택 해제" onclick={clearSelection}>
-        <X size={14} />
-      </button>
-      <div class="selection-summary">
-        <strong>{selection.length}장 선택</strong>
-        {#if selection.length > 1}<span><Grip size={12} /> 함께 끌어 첨부</span>{/if}
-      </div>
-      {#if selection.length === 1}
-        <button class="mini-action" onclick={() => copy(selection[0])}>
-          <Copy size={14} /> 복사
+  {#if !settings}
+    <footer class:selection-bar={selection.length > 0}>
+      {#if selection.length}
+        <button class="icon" title="모두 선택 해제" aria-label="모두 선택 해제" onclick={clearSelection}>
+          <X size={14} />
+        </button>
+        <div class="selection-summary">
+          <strong>{selection.length}장 선택</strong>
+        </div>
+        {#if selection.length === 1}
+          <button class="mini-action" onclick={() => copy(selection[0])}>
+            <Copy size={14} /> 복사
+          </button>
+          <button
+            class="mini-action"
+            disabled={copyingTextId !== null}
+            title="이미지에서 텍스트 추출해 복사 (T)"
+            onclick={() => void copyText(selection[0])}
+          >
+            <ScanText size={14} /> 텍스트
+          </button>
+        {:else}
+          <button class="mini-action" title="선택한 캡처 주석 편집 (E)" onclick={editSelection}>
+            <PenLine size={14} /> 주석 편집
+          </button>
+        {/if}
+        <button class="mini-action keep-action" disabled={saving} onclick={toggleKeep}>
+          <KeepIcon size={14} /> {keepLabel}
         </button>
         <button
-          class="mini-action"
-          disabled={copyingTextId !== null}
-          title="이미지에서 텍스트 추출해 복사 (T)"
-          onclick={() => void copyText(selection[0])}
-        >
-          <ScanText size={14} /> 텍스트
-        </button>
+          class="mini-action danger-action"
+          disabled={saving}
+          title="선택한 캡처를 휴지통으로 보내기 (Delete)"
+          aria-keyshortcuts={prefs.mac ? 'Delete Backspace' : 'Delete'}
+          onclick={deleteSelected}
+        ><Trash2 size={14} /> 삭제</button>
       {:else}
-        <button class="mini-action" title="선택한 캡처 주석 편집 (E)" onclick={editSelection}>
-          <PenLine size={14} /> 주석 편집
+        <button class="folder open-folder" onclick={() => run(() => invoke('open_folder'))}>
+          <FolderOpen size={15} /> 캡처 폴더
         </button>
+        {#if filtered.length}
+          <span class="history-total">{query.trim() ? '검색 결과' : '전체'} {filtered.length}장</span>
+        {:else}
+          <button class="folder" onclick={() => (settings = !settings)}>
+            <Keyboard size={15} /> 단축키
+          </button>
+        {/if}
       {/if}
-      <button class="mini-action keep-action" disabled={saving} onclick={toggleKeep}>
-        <KeepIcon size={14} /> {keepLabel}
-      </button>
-      <button
-        class="mini-action danger-action"
-        disabled={saving}
-        title="선택한 캡처를 휴지통으로 보내기 (Delete)"
-        aria-keyshortcuts={prefs.mac ? 'Delete Backspace' : 'Delete'}
-        onclick={deleteSelected}
-      ><Trash2 size={14} /> 삭제</button>
-    {:else}
-      <button class="folder open-folder" onclick={() => run(() => invoke('open_folder'))}>
-        <FolderOpen size={15} /> 캡처 폴더
-      </button>
-      {#if !settings && filtered.length}
-        <span><MousePointerSquareDashed size={15} /> 빈 공간을 끌어 여러 장 선택</span>
-      {:else}
-        <button class="folder" onclick={() => (settings = !settings)}>
-          <Keyboard size={15} /> 단축키
-        </button>
-      {/if}
-    {/if}
-  </footer>
+    </footer>
+  {/if}
   <span class="selection-announcement" aria-live="polite">
     {!settings && !selectionBox && selection.length ? selection.length + '장 선택' : ''}
   </span>
