@@ -579,11 +579,14 @@ fn present_toast(app: AppHandle, id: i64) -> Ui<()> {
         max_height: height,
     })?;
     toast.set_size(size)?;
-    let physical = size.to_physical(info.monitor.scale_factor());
-    corner_with_size(&toast, &info.monitor, physical)?;
+    // Resolve at display time so a change of primary display takes effect immediately.
+    let primary = app.primary_monitor().ok().flatten();
+    let monitor = primary.as_ref().unwrap_or(&info.monitor);
+    let physical = size.to_physical(monitor.scale_factor());
+    corner_with_size(&toast, monitor, physical)?;
     toast.show()?;
     // Some window managers choose their own position when mapping a window for the first time.
-    corner_with_size(&toast, &info.monitor, physical)?;
+    corner_with_size(&toast, monitor, physical)?;
     state.toast_hover.lock().0 = false;
     drop(pending);
     schedule_toast_dismiss(&app, id, Duration::from_secs(5));
