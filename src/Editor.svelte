@@ -125,7 +125,6 @@
         if (!bctx) throw new Error('캔버스를 초기화할 수 없습니다.');
         bctx.clearRect(0, 0, w, h);
         bctx.drawImage(img, 0, 0);
-        baseImageData = bctx.getImageData(0, 0, w, h);
         ready = true;
         loading = false;
         await tick();
@@ -150,7 +149,8 @@
     block: number,
     isDraft: boolean,
   ) {
-    if (!baseImageData) return;
+    if (!baseCanvas) return;
+    baseImageData ??= baseCanvas.getContext('2d')!.getImageData(0, 0, baseCanvas.width, baseCanvas.height);
     const { width: imgW, height: imgH, data } = baseImageData;
     const rx = Math.max(0, Math.floor(Math.min(item.x1, item.x2)));
     const ry = Math.max(0, Math.floor(Math.min(item.y1, item.y2)));
@@ -277,7 +277,10 @@
     }
   }
 
+  let drawFrame = 0;
   function draw() {
+    cancelAnimationFrame(drawFrame);
+    drawFrame = 0;
     if (!canvas || !baseCanvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
@@ -340,7 +343,7 @@
     const pt = canvasPoint(e);
     draft.x2 = pt.x;
     draft.y2 = pt.y;
-    draw();
+    if (!drawFrame) drawFrame = requestAnimationFrame(draw);
   }
 
   function onPointerUp(e: PointerEvent) {
@@ -522,6 +525,7 @@
       if (!received && items) begin(items);
     });
     return () => {
+      cancelAnimationFrame(drawFrame);
       void sub.then((off) => off());
     };
   });

@@ -1,9 +1,20 @@
 use anyhow::Result;
 use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+// Coordinates are fractions of the unpadded image, measured from the top left.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TextBox {
+    pub text: String,
+    pub line: u32,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+#[derive(Debug, Clone)]
 pub enum OcrOutcome {
-    Text(String),
+    Text(String, Vec<TextBox>),
     Unavailable(String),
 }
 
@@ -36,7 +47,7 @@ pub fn normalize_ocr_text(raw: &str) -> String {
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 pub fn recognize_png(png_bytes: &[u8]) -> Result<OcrOutcome> {
     if png_bytes.is_empty() {
-        return Ok(OcrOutcome::Text(String::new()));
+        return Ok(OcrOutcome::Text(String::new(), Vec::new()));
     }
     #[cfg(target_os = "macos")]
     {
@@ -78,8 +89,31 @@ mod macos {
             png_len: usize,
             out_text: *mut *mut c_char,
             out_error: *mut *mut c_char,
+            context: *mut std::ffi::c_void,
+            on_line: extern "C" fn(*mut std::ffi::c_void, *const c_char, f64, f64, f64, f64),
         ) -> i32;
         fn snap_ocr_macos_free(ptr: *mut c_char);
+    }
+
+    extern "C" fn collect_line(
+        context: *mut std::ffi::c_void,
+        raw: *const c_char,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    ) {
+        // Vision invokes this synchronously while recognize_png owns the vector.
+        let boxes = unsafe { &mut *context.cast::<Vec<super::TextBox>>() };
+        let text = normalize_ocr_text(&unsafe { CStr::from_ptr(raw) }.to_string_lossy());
+        boxes.push(super::TextBox {
+            text,
+            line: boxes.len() as u32,
+            x: x as f32,
+            y: y as f32,
+            width: width as f32,
+            height: height as f32,
+        });
     }
 
     struct CStringGuard(*mut c_char);
@@ -106,12 +140,15 @@ mod macos {
     pub fn recognize_png(png_bytes: &[u8]) -> Result<OcrOutcome> {
         let mut out_text: *mut c_char = ptr::null_mut();
         let mut out_error: *mut c_char = ptr::null_mut();
+        let mut boxes = Vec::<super::TextBox>::new();
         let status = unsafe {
             snap_ocr_macos_recognize(
                 png_bytes.as_ptr(),
                 png_bytes.len(),
                 &mut out_text,
                 &mut out_error,
+                (&mut boxes as *mut Vec<super::TextBox>).cast(),
+                collect_line,
             )
         };
         let text_guard = CStringGuard(out_text);
@@ -127,9 +164,10 @@ mod macos {
                 }
             ));
         }
-        Ok(OcrOutcome::Text(normalize_ocr_text(
-            &text_guard.into_lossy_string(),
-        )))
+        Ok(OcrOutcome::Text(
+            normalize_ocr_text(&text_guard.into_lossy_string()),
+            boxes,
+        ))
     }
 }
 
@@ -154,7 +192,9 @@ mod windows_ocr {
     impl WinRtGuard {
         fn enter() -> Result<Self> {
             match unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
-                Ok(()) => Ok(Self { should_uninit: true }),
+                Ok(()) => Ok(Self {
+                    should_uninit: true,
+                }),
                 Err(err) if err.code() == RPC_E_CHANGED_MODE => Ok(Self {
                     should_uninit: false,
                 }),
@@ -218,7 +258,7 @@ mod windows_ocr {
         let rgba = img.to_rgba8();
         let (w, h) = rgba.dimensions();
         if w == 0 || h == 0 {
-            return Ok(OcrOutcome::Text(String::new()));
+            return Ok(OcrOutcome::Text(String::new(), Vec::new()));
         }
 
         let padded = if w < 40 || h < 40 {
@@ -265,11 +305,28 @@ mod windows_ocr {
         let lines = result.Lines()?;
         let line_count = lines.Size()?;
         let mut collected = Vec::with_capacity(line_count as usize);
+        let mut boxes = Vec::new();
         for index in 0..line_count {
             let line = lines.GetAt(index)?;
             collected.push(line.Text()?.to_string_lossy());
+            let words = line.Words()?;
+            for n in 0..words.Size()? {
+                let word = words.GetAt(n)?;
+                let rect = word.BoundingRect()?;
+                boxes.push(super::TextBox {
+                    text: normalize_ocr_text(&word.Text()?.to_string_lossy()),
+                    line: index,
+                    x: (rect.X - ((bw - w) / 2) as f32) / w as f32,
+                    y: (rect.Y - ((bh - h) / 2) as f32) / h as f32,
+                    width: rect.Width / w as f32,
+                    height: rect.Height / h as f32,
+                });
+            }
         }
-        Ok(OcrOutcome::Text(normalize_ocr_text(&collected.join("\n"))))
+        Ok(OcrOutcome::Text(
+            normalize_ocr_text(&collected.join("\n")),
+            boxes,
+        ))
     }
 }
 
@@ -291,6 +348,10 @@ mod linux_ocr {
     }
 
     pub fn recognize_path(path: &Path) -> Result<OcrOutcome> {
+        run(path, false)
+    }
+
+    pub fn run(path: &Path, layout: bool) -> Result<OcrOutcome> {
         let langs_output = match Command::new("tesseract").arg("--list-langs").output() {
             Ok(output) => output,
             Err(err) if err.kind() == ErrorKind::NotFound => {
@@ -310,6 +371,9 @@ mod linux_ocr {
         cmd.arg(path).arg("stdout");
         if let Some(lang) = lang_arg {
             cmd.arg("-l").arg(lang);
+        }
+        if layout {
+            cmd.arg("tsv");
         }
         let output = match cmd.output() {
             Ok(output) => output,
@@ -331,10 +395,43 @@ mod linux_ocr {
                 }
             ));
         }
-        Ok(OcrOutcome::Text(normalize_ocr_text(
-            &String::from_utf8_lossy(&output.stdout),
-        )))
+        let output = String::from_utf8_lossy(&output.stdout);
+        if layout {
+            return Ok(OcrOutcome::Text(String::new(), super::parse_tsv(&output)));
+        }
+        Ok(OcrOutcome::Text(normalize_ocr_text(&output), Vec::new()))
     }
+}
+
+#[cfg(target_os = "linux")]
+pub use linux_ocr::run as recognize_tesseract;
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_tsv(data: &str) -> Vec<TextBox> {
+    let mut boxes = Vec::new();
+    let mut page = (0., 0.);
+    let mut line = 0;
+    for row in data.lines() {
+        let fields: Vec<_> = row.splitn(12, '\t').collect();
+        if fields.len() != 12 {
+            continue;
+        }
+        let number = |i: usize| fields[i].parse::<f32>().unwrap_or_default();
+        match fields[0] {
+            "1" => page = (number(8), number(9)),
+            "4" => line += 1,
+            "5" if page.0 > 0. && page.1 > 0. => boxes.push(TextBox {
+                text: normalize_ocr_text(fields[11]),
+                line,
+                x: number(6) / page.0,
+                y: number(7) / page.1,
+                width: number(8) / page.0,
+                height: number(9) / page.1,
+            }),
+            _ => {}
+        }
+    }
+    boxes
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -366,6 +463,21 @@ mod tests {
         let raw = "\u{FEFF}  첫 번째 줄\r\n\r\n\t두\u{200B} 번째 줄  \r  \n  \x07셋\t째 줄 \n";
         assert_eq!(normalize_ocr_text(raw), "첫 번째 줄\n두 번째 줄\n셋 째 줄");
         assert_eq!(normalize_ocr_text("  \r\n\t \n"), "");
+    }
+
+    #[test]
+    fn reads_tesseract_positions_and_line_breaks() {
+        let boxes = parse_tsv(concat!(
+            "1\t1\t0\t0\t0\t0\t0\t0\t200\t100\t-1\t\n",
+            "4\t1\t1\t1\t1\t0\t0\t0\t200\t30\t-1\t\n",
+            "5\t1\t1\t1\t1\t1\t20\t10\t80\t20\t95\t안녕\n",
+            "4\t1\t1\t1\t2\t0\t0\t50\t200\t30\t-1\t\n",
+            "5\t1\t1\t1\t2\t1\t20\t60\t80\t20\t95\tworld\n"
+        ));
+        assert_eq!(boxes.len(), 2);
+        assert_eq!(boxes[0].text, "안녕");
+        assert_eq!((boxes[0].x, boxes[0].height), (0.1, 0.2));
+        assert_ne!(boxes[0].line, boxes[1].line);
     }
 
     #[test]

@@ -87,6 +87,8 @@ struct Desktop {
     clipboard: Mutex<Option<Clipboard>>,
     toast: Mutex<Option<Toast>>,
     toast_hover: Mutex<(bool, u64)>,
+    layouts: Mutex<VecDeque<(String, Vec<ocr::TextBox>)>>,
+    preview: Mutex<Option<Capture>>,
     editing: Mutex<Option<Vec<Capture>>>,
     dragging: Mutex<Option<sharing::ActiveDrag>>,
     ocr_tx: mpsc::Sender<i64>,
@@ -259,6 +261,7 @@ fn history(app: &AppHandle) -> Result<()> {
 fn show_history(app: &AppHandle, monitor: &tauri::Monitor, capture_id: Option<i64>) -> Result<()> {
     cancel(app, None)?;
     dismiss_toast(app, None)?;
+    hide_preview(app)?;
     let w = window(app, "main")?;
     corner(&w, monitor)?;
     w.show()?;
@@ -321,6 +324,7 @@ fn begin(app: &AppHandle) -> Result<()> {
             }
             dismiss_toast(app, None)?;
             main.hide()?;
+            hide_preview(app)?;
             if let Some(editor) = app.get_webview_window("editor") {
                 let _ = editor.hide();
             }
@@ -427,6 +431,43 @@ fn copy_text(state: &Desktop, text: &str) -> Result<()> {
     Ok(())
 }
 
+fn remember_layout(state: &Desktop, digest: &str, boxes: Vec<ocr::TextBox>) {
+    if boxes.is_empty() {
+        return;
+    }
+    let mut cache = state.layouts.lock();
+    cache.retain(|(key, _)| key != digest);
+    cache.push_front((digest.to_owned(), boxes));
+    cache.truncate(8);
+}
+
+#[tauri::command]
+async fn preview_text(app: AppHandle, id: i64) -> Ui<Vec<ocr::TextBox>> {
+    Ok(tauri::async_runtime::spawn_blocking(move || -> Result<_> {
+        let state = app.state::<Desktop>();
+        let (path, digest) = state.library.lock().ocr_target(id)?;
+        if let Some((_, boxes)) = state.layouts.lock().iter().find(|(key, _)| *key == digest) {
+            return Ok(boxes.clone());
+        }
+        #[cfg(target_os = "linux")]
+        let result = ocr::recognize_tesseract(&path, true)?;
+        #[cfg(not(target_os = "linux"))]
+        let result = ocr::recognize_path(&path)?;
+        match result {
+            ocr::OcrOutcome::Text(_, boxes) => {
+                remember_layout(&state, &digest, boxes.clone());
+                Ok(boxes)
+            }
+            ocr::OcrOutcome::Unavailable(reason) => Err(anyhow!(reason)),
+        }
+    }).await??)
+}
+
+#[tauri::command]
+fn copy_selected_text(state: State<Desktop>, text: String) -> Ui<()> {
+    Ok(copy_text(&state, &text)?)
+}
+
 fn run_ocr_for_capture(app: &AppHandle, id: i64) {
     let state = app.state::<Desktop>();
     let (path, digest) = {
@@ -444,7 +485,10 @@ fn run_ocr_for_capture(app: &AppHandle, id: i64) {
     };
 
     let (status, text) = match ocr::recognize_path(&path) {
-        Ok(ocr::OcrOutcome::Text(text)) => ("done", text),
+        Ok(ocr::OcrOutcome::Text(text, boxes)) => {
+            remember_layout(&state, &digest, boxes);
+            ("done", text)
+        }
         Ok(ocr::OcrOutcome::Unavailable(_)) => ("unavailable", String::new()),
         Err(error) => {
             eprintln!("OCR failed for capture {id}: {error:#}");
@@ -764,6 +808,7 @@ fn open_history(app: AppHandle, capture_id: Option<i64>, copy_ids: Option<Vec<i6
 
 #[tauri::command]
 fn hide_history(app: AppHandle) -> Ui<()> {
+    hide_preview(&app)?;
     Ok(window(&app, "main")?.hide()?)
 }
 
@@ -786,8 +831,8 @@ async fn thumbnail(state: State<'_, Desktop>, id: i64) -> Ui<tauri::ipc::Respons
 
 #[tauri::command]
 async fn preview_capture(state: State<'_, Desktop>, id: i64) -> Ui<tauri::ipc::Response> {
-    let library = state.library.lock();
-    let png = std::fs::read(library.path(id)?)?;
+    let path = state.library.lock().path(id)?;
+    let png = std::fs::read(path)?;
     Ok(tauri::ipc::Response::new(png))
 }
 
@@ -825,7 +870,8 @@ async fn copy_capture_text(app: AppHandle, id: i64) -> Ui<usize> {
                             );
                             return Err(anyhow!(reason));
                         }
-                        ocr::OcrOutcome::Text(extracted) => {
+                        ocr::OcrOutcome::Text(extracted, boxes) => {
+                            remember_layout(&state, &digest, boxes);
                             if state
                                 .library
                                 .lock()
@@ -894,7 +940,72 @@ async fn rename_capture(app: AppHandle, id: i64, name: String) -> Ui<String> {
 }
 
 #[tauri::command]
-fn open_editor(app: AppHandle, capture_id: Option<i64>, capture_ids: Option<Vec<i64>>) -> Ui<()> {
+async fn open_preview(app: AppHandle, id: i64) -> Ui<()> {
+    let state = app.state::<Desktop>();
+    let item = state.library.lock().get(id)?;
+    let monitor = match window(&app, "main")?.current_monitor()? {
+        Some(monitor) => monitor,
+        None => capture::pointer_monitor(&app)?,
+    };
+    let area = monitor
+        .work_area()
+        .size
+        .to_logical::<f64>(monitor.scale_factor());
+    let (w, size) = match app.get_webview_window("preview") {
+        Some(existing) => {
+            let size = existing.inner_size()?.to_logical::<f64>(existing.scale_factor()?);
+            (existing, size)
+        }
+        None => (
+            WebviewWindowBuilder::from_config(&app, window_config(&app, "preview")?)?.build()?,
+            LogicalSize::new((area.width * 0.85).min(1200.), (area.height * 0.85).min(900.)),
+        ),
+    };
+    if !w.is_maximized()? {
+        w.set_size(LogicalSize::new(
+            size.width.min(area.width - 24.),
+            size.height.min(area.height - 24.),
+        ))?;
+    }
+    center_on_monitor(&w, &monitor)?;
+    *state.preview.lock() = Some(item.clone());
+    app.emit_to("preview", "preview-changed", item)?;
+    w.show()?;
+    center_on_monitor(&w, &monitor)?;
+    w.set_focus()?;
+    Ok(())
+}
+
+#[tauri::command]
+fn current_preview(state: State<Desktop>) -> Option<Capture> {
+    state.preview.lock().clone()
+}
+
+#[tauri::command]
+fn close_preview(app: AppHandle) -> Ui<()> {
+    hide_preview(&app)?;
+    let main = window(&app, "main")?;
+    if main.is_visible()? {
+        main.set_focus()?;
+    }
+    Ok(())
+}
+
+fn hide_preview(app: &AppHandle) -> Result<()> {
+    if let Some(w) = app.get_webview_window("preview") {
+        w.hide()?;
+        *app.state::<Desktop>().preview.lock() = None;
+        app.emit_to("preview", "preview-changed", ())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_editor(
+    app: AppHandle,
+    capture_id: Option<i64>,
+    capture_ids: Option<Vec<i64>>,
+) -> Ui<()> {
     let state = app.state::<Desktop>();
     let mut ids = capture_ids.unwrap_or_else(|| capture_id.into_iter().collect());
     let mut seen = std::collections::HashSet::new();
@@ -904,7 +1015,9 @@ fn open_editor(app: AppHandle, capture_id: Option<i64>, capture_ids: Option<Vec<
     }
     let captures = {
         let library = state.library.lock();
-        ids.into_iter().map(|id| library.get(id)).collect::<Result<Vec<_>>>()?
+        ids.into_iter()
+            .map(|id| library.get(id))
+            .collect::<Result<Vec<_>>>()?
     };
     cancel(&app, None)?;
     dismiss_toast(&app, None)?;
@@ -919,6 +1032,7 @@ fn open_editor(app: AppHandle, capture_id: Option<i64>, capture_ids: Option<Vec<
     center_on_monitor(&w, &monitor)?;
     w.set_focus()?;
     app.emit_to("editor", "edit-capture", captures)?;
+    hide_preview(&app)?;
     Ok(())
 }
 
@@ -1079,10 +1193,10 @@ fn set_shortcuts(app: AppHandle, keys: Keys) -> Ui<()> {
 fn tray(app: &AppHandle) -> Result<()> {
     use tauri::menu::MenuBuilder;
     let menu = MenuBuilder::new(app)
-        .text("capture", "새 캡처")
-        .text("history", "최근 캡처")
+        .text("history", "SnapContext 열기")
+        .text("capture", "새캡쳐 +")
         .separator()
-        .text("quit", "SnapContext 종료")
+        .text("quit", "종료")
         .build()?;
     tauri::tray::TrayIconBuilder::with_id("snapcontext")
         .icon(tauri::image::Image::from_bytes(include_bytes!(
@@ -1155,6 +1269,8 @@ fn main() {
                 clipboard: Mutex::new(None),
                 toast: Mutex::new(None),
                 toast_hover: Mutex::new((false, 0)),
+                layouts: Mutex::new(VecDeque::new()),
+                preview: Mutex::new(None),
                 editing: Mutex::new(None),
                 dragging: Mutex::new(None),
                 ocr_tx,
@@ -1227,6 +1343,10 @@ fn main() {
                 if w.label() == CAPTURE_WINDOW || w.label().starts_with(CAPTURE_WINDOW_PREFIX) {
                     let _ = cancel(w.app_handle(), None);
                 } else {
+                    if w.label() == "preview" {
+                        let _ = hide_preview(w.app_handle());
+                        return;
+                    }
                     if w.label() == "editor" {
                         *w.app_handle().state::<Desktop>().editing.lock() = None;
                     }
@@ -1251,12 +1371,17 @@ fn main() {
             list_captures,
             thumbnail,
             preview_capture,
+            preview_text,
+            copy_selected_text,
             open_capture,
             copy_capture,
             copy_capture_text,
             search_capture_texts,
             set_capture_kept,
             rename_capture,
+            open_preview,
+            current_preview,
+            close_preview,
             open_editor,
             current_edit_capture,
             close_editor,

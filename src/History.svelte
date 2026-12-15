@@ -55,6 +55,7 @@
   let shots = $state<Capture[]>([]),
     selection = $state<number[]>([]),
     query = $state('');
+  const selected = $derived(new Set(selection));
   let gridSize = $state<GridSize>('medium');
   let collection = $state<HTMLDivElement>();
   let context = $state<{ x: number; y: number; trigger: HTMLElement }>();
@@ -74,15 +75,6 @@
   let message = $state(''),
     saving = $state(false);
   let search = $state<HTMLInputElement>();
-  let previewDialog = $state<HTMLDialogElement>();
-  let preview = $state<{
-    item: Capture;
-    url: string;
-    error: boolean;
-    status: string;
-    statusError: boolean;
-  }>();
-  let previewRequest = 0;
   let ocrMatches = $state<Record<string, string>>({});
   let copyingTextId = $state<number | null>(null);
   let ocrSearchSeq = 0;
@@ -157,17 +149,14 @@
     if (version !== revision) return;
     shots = items;
     loaded = true;
-    selection = selection.filter((id) => items.some((item) => item.id === id));
+    const available = new Set(items.map(item => item.id));
+    selection = selection.filter(id => available.has(id));
     if (!selection.length) closeContextMenu();
-    if (renaming && !items.some((item) => item.id === renaming!.id)) renaming = null;
-    if (preview) {
-      const updated = items.find((item) => item.id === preview!.item.id);
-      if (updated) preview.item = updated;
-    }
+    if (renaming && !available.has(renaming.id)) renaming = null;
     if (query.trim()) {
       scheduleOcrSearch(query, true);
     }
-    const ids = revealIds.filter(id => items.some(item => item.id === id));
+    const ids = revealIds.filter(id => available.has(id));
     revealIds = [];
     if (ids.length) {
       const id = ids[0];
@@ -197,7 +186,6 @@
       listen<number | null>('show-history', ({ payload }) => {
         settings = false;
         renaming = null;
-        closePreview();
         closeContextMenu();
         revealIds = payload === null ? [] : [payload];
         void run(refresh);
@@ -217,7 +205,6 @@
       clearTimeout(messageTimer);
       clearTimeout(ocrSearchTimer);
       cancelAnimationFrame(scrollFrame);
-      closePreview();
       for (const sub of subscriptions) void sub.then((off) => off());
     };
   });
@@ -251,7 +238,7 @@
     return Array.from(map.entries());
   });
   const allKept = $derived(
-    selection.length > 0 && selection.every((id) => shots.find((s) => s.id === id)?.deleteAt === null),
+    selection.length > 0 && shots.every((s) => !selected.has(s.id) || s.deleteAt === null),
   );
   const keepLabel = $derived(allKept ? '보관 해제' : '보관');
   const KeepIcon = $derived(allKept ? BookmarkCheck : Bookmark);
@@ -279,14 +266,15 @@
       }
     }
     selectionAnchor = id;
-    selection = selection.includes(id) ? selection.filter((v) => v !== id) : [...selection, id];
+    selection = selected.has(id) ? selection.filter((v) => v !== id) : [...selection, id];
   }
   function selectGroup(items: Capture[]) {
     selectionAnchor = null;
     const ids = items.map((v) => v.id);
-    if (ids.every((id) => selection.includes(id)))
-      selection = selection.filter((id) => !ids.includes(id));
-    else selection = [...new Set([...selection, ...ids])];
+    if (ids.every((id) => selected.has(id))) {
+      const group = new Set(ids);
+      selection = selection.filter((id) => !group.has(id));
+    } else selection = [...new Set([...selection, ...ids])];
   }
   async function capture() {
     if (starting) return;
@@ -305,25 +293,13 @@
   async function copyText(id: number) {
     if (copyingTextId !== null) return;
     copyingTextId = id;
-    if (preview?.item.id === id) {
-      preview.status = '텍스트 추출 중…';
-      preview.statusError = false;
-    }
     try {
       const count = await invoke<number>('copy_capture_text', { id });
       const text = `텍스트를 클립보드에 복사했어요. (${count}자)`;
       flash(text);
-      if (preview?.item.id === id) {
-        preview.status = text;
-        preview.statusError = false;
-      }
     } catch (e) {
       const errText = String(e);
       flash(errText, 0);
-      if (preview?.item.id === id) {
-        preview.status = errText;
-        preview.statusError = true;
-      }
     } finally {
       copyingTextId = null;
     }
@@ -341,11 +317,11 @@
     const id = gesture.id;
     gesture.dragged = true;
     skipClick = true;
-    if (!selection.includes(id)) {
+    if (!selected.has(id)) {
       selection = [id];
       selectionAnchor = id;
     }
-    const ids = shots.filter((s) => selection.includes(s.id)).map((s) => s.id);
+    const ids = shots.filter((s) => selected.has(s.id)).map((s) => s.id);
     void run(() => invoke('drag_files', { ids }));
   }
   function endFileGesture(e: PointerEvent) {
@@ -485,7 +461,7 @@
     const trigger = card.querySelector<HTMLElement>('.thumb');
     if (!trigger || saving) return;
     const id = Number(card.dataset.captureId);
-    if (!selection.includes(id)) {
+    if (!selected.has(id)) {
       selection = [id];
       selectionAnchor = id;
     }
@@ -504,27 +480,6 @@
     e.preventDefault();
     void openContextMenu(card, e.clientX, e.clientY);
   }
-  function closePreview() {
-    previewRequest++;
-    if (preview?.url) URL.revokeObjectURL(preview.url);
-    preview = undefined;
-    previewDialog?.close();
-  }
-  async function openPreview(item: Capture) {
-    if (!previewDialog || previewDialog.open) return;
-    const request = ++previewRequest;
-    preview = { item, url: '', error: false, status: '', statusError: false };
-    await tick();
-    if (request !== previewRequest || !previewDialog) return;
-    previewDialog.showModal();
-    try {
-      const bytes = await invoke<ArrayBuffer>('preview_capture', { id: item.id });
-      if (request !== previewRequest || !preview) return;
-      preview.url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
-    } catch {
-      if (request === previewRequest && preview) preview.error = true;
-    }
-  }
   function stripPngExt(name: string): string {
     return name.replace(/\.png$/i, '');
   }
@@ -535,7 +490,6 @@
   }
   async function startRename(item: Capture) {
     if (saving || renaming?.saving) return;
-    closePreview();
     closeContextMenu(false);
     selection = [item.id];
     selectionAnchor = item.id;
@@ -607,12 +561,11 @@
     }
   }
   function editSelection() {
-    const captureIds = shots.filter(s => selection.includes(s.id)).map(s => s.id);
+    const captureIds = shots.filter(s => selected.has(s.id)).map(s => s.id);
     closeContextMenu();
     void run(() => invoke('open_editor', { captureIds }));
   }
   function openEditor(item: Capture) {
-    closePreview();
     closeContextMenu(false);
     void run(() => invoke('open_editor', { captureId: item.id }));
   }
@@ -621,33 +574,6 @@
     return shots.find((item) => item.id === id);
   }
   function onKey(e: KeyboardEvent) {
-    if (preview) {
-      if (e.key === 'Escape' || e.key === ' ') {
-        e.preventDefault();
-        if (!e.repeat) closePreview();
-      } else if (
-        !e.repeat &&
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey &&
-        !e.shiftKey &&
-        e.key.toLowerCase() === 'e'
-      ) {
-        e.preventDefault();
-        openEditor(preview.item);
-      } else if (
-        !e.repeat &&
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey &&
-        !e.shiftKey &&
-        e.key.toLowerCase() === 't'
-      ) {
-        e.preventDefault();
-        void copyText(preview.item.id);
-      }
-      return;
-    }
     if (settings) return;
     if (renaming) {
       if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
@@ -705,7 +631,7 @@
       return;
     }
     if (
-      e.key.toLowerCase() === 'e' &&
+      (e.code === 'KeyE' || e.key.toLowerCase() === 'e') &&
       !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
       !marquee && !gesture?.dragged
     ) {
@@ -714,12 +640,9 @@
         editSelection();
         return;
       }
-      const item =
-        selection.length === 1
-          ? shots.find((s) => s.id === selection[0])
-          : selection.length === 0 && e.target instanceof Element
-            ? captureAt(e.target)
-            : undefined;
+      const item = selection.length
+        ? shots.find((s) => s.id === selection[0])
+        : (e.target instanceof Element ? captureAt(e.target) : undefined) ?? filtered[0];
       if (item) {
         e.preventDefault();
         openEditor(item);
@@ -748,10 +671,12 @@
       if (e.target.matches('[role="checkbox"]:focus-visible')) return;
       const hovered = collection?.querySelector("[data-capture-id]:hover");
       const item = captureAt(e.target) ?? (hovered && captureAt(hovered)) ??
-        (!e.target.closest('button, a') ? filtered.find((shot) => selection.includes(shot.id)) : undefined);
+        (!e.target.closest('button, a')
+          ? selection.length ? filtered.find((shot) => selected.has(shot.id)) : filtered[0]
+          : undefined);
       if (item) {
         e.preventDefault();
-        void openPreview(item);
+        void run(() => invoke('open_preview', { id: item.id }));
       }
       return;
     }
@@ -800,7 +725,6 @@
   onblur={() => {
     finishMarquee(false);
     closeContextMenu();
-    if (preview) closePreview();
   }}
   ondragover={(e) => e.preventDefault()}
   ondrop={(e) => e.preventDefault()}
@@ -937,22 +861,22 @@
                 <h2>{label}</h2>
                 <span>{items.length}장</span>
                 <button class="link group-select" onclick={() => selectGroup(items)}>
-                  {items.every((i) => selection.includes(i.id)) ? '선택 해제' : '전체 선택'}
+                  {items.every((i) => selected.has(i.id)) ? '선택 해제' : '전체 선택'}
                 </button>
               </div>
               <div class="grid">
                 {#each items as item (item.id)}
                   <article
                     class="card"
-                    class:selected={selection.includes(item.id)}
+                    class:selected={selected.has(item.id)}
                     data-capture-id={item.id}
                   >
                     <div class="image-wrap">
                       <button
                         class="thumb"
-                        title="클릭해 선택 · 두 번 클릭해 기본 앱에서 열기 · Space로 미리보기 · E로 주석 편집 · T로 텍스트 복사 · F2로 이름 변경 · 끌어 첨부"
+                        title="클릭해 선택 또는 해제 · 두 번 클릭해 기본 앱에서 열기 · Space로 미리보기 · E로 주석 편집 · T로 텍스트 복사 · F2로 이름 변경 · 끌어 첨부"
                         aria-label={item.name + ' 선택'}
-                        aria-pressed={selection.includes(item.id)}
+                        aria-pressed={selected.has(item.id)}
                         aria-keyshortcuts="Space E T F2"
                         onpointerdown={(e) => startFileGesture(e, item.id)}
                         onpointermove={moveFileGesture}
@@ -971,10 +895,10 @@
                       <button
                         class="check"
                         role="checkbox"
-                        aria-checked={selection.includes(item.id)}
+                        aria-checked={selected.has(item.id)}
                         aria-label={item.name + ' 선택'}
                         onclick={(e) => toggle(item.id, e)}
-                        >{#if selection.includes(item.id)}<Check
+                        >{#if selected.has(item.id)}<Check
                             size={13}
                             strokeWidth={3}
                           />{/if}</button
@@ -996,7 +920,7 @@
                           />
                         </div>
                       {:else}
-                        <button class="caption-select" title={item.name} aria-pressed={selection.includes(item.id)} onclick={(e) => toggle(item.id, e)}>{item.name}</button>
+                        <button class="caption-select" title={item.name} aria-pressed={selected.has(item.id)} onclick={(e) => toggle(item.id, e)}>{item.name}</button>
                       {/if}
                       <small class="capture-meta">
                         <time datetime={new Date(item.createdAt * 1000).toISOString()}>
@@ -1145,68 +1069,4 @@
       }}><Trash2 size={14} /> {selection.length > 1 ? `${selection.length}장 삭제` : '삭제'}</button>
     </div>
   {/if}
-  <dialog
-    class="capture-preview-dialog"
-    bind:this={previewDialog}
-    aria-label="캡처 미리보기"
-    onpointerdown={(e) => {
-      if (e.target === e.currentTarget) {
-        e.preventDefault();
-        closePreview();
-      }
-    }}
-    oncancel={(e) => {
-      e.preventDefault();
-      closePreview();
-    }}
-  >
-    {#if preview}
-      <div class="capture-preview-panel">
-        <header class="capture-preview-header">
-          <strong title={preview.item.name}>{preview.item.name}</strong>
-          <div class="preview-header-actions">
-            <button
-              class="preview-action-btn"
-              disabled={copyingTextId !== null}
-              title="이미지에서 텍스트 복사 (T)"
-              aria-label="텍스트 복사"
-              onclick={() => preview && void copyText(preview.item.id)}
-            >
-              <ScanText size={14} /><span>{copyingTextId === preview.item.id ? '추출 중…' : '텍스트 복사'}</span><kbd>T</kbd>
-            </button>
-            <button
-              class="preview-edit-btn"
-              title="빠른 주석 편집 (E)"
-              aria-label="주석 편집"
-              onclick={() => preview && openEditor(preview.item)}
-            >
-              <PenLine size={14} /><span>주석 편집</span><kbd>E</kbd>
-            </button>
-            <button class="icon" aria-label="미리보기 닫기" title="닫기 (Esc)" onclick={closePreview}>
-              <X size={16} />
-            </button>
-          </div>
-        </header>
-        <div class="capture-preview-image">
-          {#if preview.error}
-            <p role="status">캡처를 열 수 없어요.</p>
-          {:else if preview.url}
-            <img src={preview.url} alt={preview.item.name} draggable="false" onerror={() => {
-              if (preview) preview.error = true;
-            }} />
-          {:else}
-            <p role="status">캡처를 불러오는 중…</p>
-          {/if}
-        </div>
-        <div class="capture-preview-footer">
-          <small>{preview.item.width} × {preview.item.height}</small>
-          {#if preview.status}
-            <span class="preview-status" class:error={preview.statusError} role="status">
-              {preview.status}
-            </span>
-          {/if}
-        </div>
-      </div>
-    {/if}
-  </dialog>
 </main>

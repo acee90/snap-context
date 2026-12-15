@@ -206,6 +206,18 @@ fn target(window: &Window, desktop: Rect) -> Option<Target> {
     })
 }
 
+fn encode_preview(pixels: &RgbaImage) -> Result<Vec<u8>> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::{ExtendedColorType, ImageEncoder};
+
+    // The picker covers the monitor at native resolution. Keep single-pixel
+    // strokes intact and avoid adaptive filtering on the capture hot path.
+    let mut bytes = Vec::new();
+    PngEncoder::new_with_quality(&mut bytes, CompressionType::Fast, FilterType::Sub)
+        .write_image(pixels, pixels.width(), pixels.height(), ExtendedColorType::Rgba8)?;
+    Ok(bytes)
+}
+
 impl Frame {
     pub fn grab_all(monitors: Vec<tauri::Monitor>) -> Result<Vec<Self>> {
         #[cfg(target_os = "macos")]
@@ -283,10 +295,7 @@ impl Frame {
 
     #[cfg(not(target_os = "macos"))]
     fn with_preview(mut self) -> Result<Self> {
-        let resized = (self.info.width > 2400 || self.info.height > 1600)
-            .then(|| imageops::thumbnail(&self.pixels, 2400, 1600));
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut self.preview, 86)
-            .encode_image(resized.as_ref().unwrap_or(&self.pixels))?;
+        self.preview = encode_preview(&self.pixels)?;
         Ok(self)
     }
 
@@ -509,6 +518,23 @@ fn mask_polygon(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picker_preserves_native_pixels_on_wide_and_tall_displays() {
+        for (width, height) in [(3840, 64), (64, 2160)] {
+            let pixels = RgbaImage::from_fn(width, height, |x, y| {
+                let v = if (x + y) % 2 == 0 { 0 } else { 255 };
+                image::Rgba([v, 255 - v, v, 255])
+            });
+            let png = encode_preview(&pixels).unwrap();
+            let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+                .unwrap()
+                .into_rgba8();
+            assert_eq!(decoded.dimensions(), (width, height));
+            assert_eq!(decoded, pixels);
+        }
+    }
+
     fn window(id: u32, x: f64, w: f64) -> Target {
         Target {
             id,

@@ -1,0 +1,9 @@
+{
+  "identifier": "preview-controls",
+  "description": "Resize the frameless image preview",
+  "windows": ["preview"],
+  "permissions": [
+    "core:window:allow-start-resize-dragging",
+    "core:window:allow-toggle-maximize"
+  ]
+}

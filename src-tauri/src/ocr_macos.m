@@ -8,7 +8,10 @@ void snap_ocr_macos_free(char *ptr) {
     free(ptr);
 }
 
-int snap_ocr_macos_recognize(const uint8_t *png_bytes, size_t png_len, char **out_text, char **out_error) {
+typedef void (*SnapLine)(void *, const char *, double, double, double, double);
+
+int snap_ocr_macos_recognize(const uint8_t *png_bytes, size_t png_len, char **out_text, char **out_error,
+                             void *context, SnapLine on_line) {
     if (out_text) {
         *out_text = NULL;
     }
@@ -68,6 +71,12 @@ int snap_ocr_macos_recognize(const uint8_t *png_bytes, size_t png_len, char **ou
             VNRecognizedText *top = [obs topCandidates:1].firstObject;
             if (top.string.length > 0) {
                 [lines addObject:top.string];
+                CGRect bounds = obs.boundingBox;
+                const char *utf8 = top.string.UTF8String;
+                if (utf8) {
+                    on_line(context, utf8, bounds.origin.x, 1.0 - CGRectGetMaxY(bounds),
+                            bounds.size.width, bounds.size.height);
+                }
             }
         }
 

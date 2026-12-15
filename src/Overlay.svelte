@@ -88,7 +88,7 @@
       reset();
       frame = info;
       mode = info.mode;
-      preview = URL.createObjectURL(new Blob([bytes], { type: info.mac ? 'image/png' : 'image/jpeg' }));
+      preview = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
       if (previous) URL.revokeObjectURL(previous);
       await tick();
       if (!background || request !== generation) return;
