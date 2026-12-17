@@ -1,5 +1,5 @@
 [package]
-name = "snap-context"
+name = "captr"
 version = "0.2.0"
 edition = "2021"
 description = "Local screenshot history for Windows and macOS"
@@ -54,5 +54,5 @@ debug = 0
 [profile.dev.package.image]
 opt-level = 2
 
-[profile.dev.package.snap-context]
+[profile.dev.package.captr]
 opt-level = 2

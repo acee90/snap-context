@@ -512,6 +512,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "captr"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "arboard",
+ "blake3",
+ "cc",
+ "drag",
+ "gtk",
+ "image",
+ "objc2",
+ "objc2-app-kit",
+ "open",
+ "parking_lot",
+ "rusqlite",
+ "serde",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-global-shortcut",
+ "tauri-plugin-single-instance",
+ "tempfile",
+ "trash",
+ "windows 0.62.2",
+ "xcap",
+]
+
+[[package]]
 name = "cargo-platform"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4128,33 +4155,6 @@ name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
-
-[[package]]
-name = "snap-context"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "arboard",
- "blake3",
- "cc",
- "drag",
- "gtk",
- "image",
- "objc2",
- "objc2-app-kit",
- "open",
- "parking_lot",
- "rusqlite",
- "serde",
- "tauri",
- "tauri-build",
- "tauri-plugin-global-shortcut",
- "tauri-plugin-single-instance",
- "tempfile",
- "trash",
- "windows 0.62.2",
- "xcap",
-]
 
 [[package]]
 name = "socket2"

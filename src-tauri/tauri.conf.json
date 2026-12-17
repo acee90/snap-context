@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "SnapContext",
+  "productName": "Captr",
   "version": "0.2.0",
   "identifier": "app.snapcontext.desktop",
   "build": {
@@ -14,7 +14,7 @@
       {
         "label": "main",
         "create": false,
-        "title": "SnapContext",
+        "title": "Captr",
         "acceptFirstMouse": true,
         "width": 464,
         "height": 568,
@@ -27,7 +27,7 @@
       {
         "label": "capture",
         "url": "index.html?view=capture",
-        "title": "SnapContext 캡처",
+        "title": "Captr 캡처",
         "acceptFirstMouse": true,
         "decorations": false,
         "focus": false,
@@ -61,7 +61,7 @@
         "label": "preview",
         "create": false,
         "url": "index.html?view=preview",
-        "title": "SnapContext 미리보기 및 주석",
+        "title": "Captr 미리보기 및 주석",
         "acceptFirstMouse": true,
         "decorations": false,
         "visible": false,

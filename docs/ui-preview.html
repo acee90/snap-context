@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'">
-<title>SnapContext · 최근 캡처 미리보기</title>
+<title>Captr · 최근 캡처 미리보기</title>
 <style>
 *{box-sizing:border-box}
 :root{
@@ -327,10 +327,10 @@ body.sweeping .hit,body.sweeping .hit *{cursor:ns-resize!important}
     <button class="subtle" id="theme" title="다크 모드" aria-label="다크 모드"><span data-icon="moon"></span></button>
     <button class="subtle" id="reset"><span data-icon="reset"></span>초기화</button>
   </header>
-  <section class="window" aria-label="SnapContext 최근 캡처" id="app">
+  <section class="window" aria-label="Captr 최근 캡처" id="app">
     <div id="history">
       <header class="bar">
-        <span class="identity"><span class="mark" data-icon="mark"></span>SnapContext</span>
+        <span class="identity"><span class="mark" data-icon="mark"></span>Captr</span>
         <button class="outlined capture" data-action="new" title="새 캡처"><span data-icon="plus"></span>새 캡처</button>
         <button class="square" data-action="folder" title="캡처 폴더 열기" aria-label="캡처 폴더 열기"><span data-icon="folder"></span></button>
         <button class="square" data-action="settings" title="단축키 설정" aria-label="단축키 설정"><span data-icon="gear"></span></button>
@@ -858,7 +858,7 @@ function recordKey(e){
 
 
 function fold(){
-  openPane('hidden',`<div class="closed"><div class="identity" style="flex:none"><span class="mark">${icon('mark')}</span>SnapContext</div><button class="outlined" data-action="close">최근 캡처 열기 <kbd>${keys[1]}</kbd></button></div>`,'창 접힘');
+  openPane('hidden',`<div class="closed"><div class="identity" style="flex:none"><span class="mark">${icon('mark')}</span>Captr</div><button class="outlined" data-action="close">최근 캡처 열기 <kbd>${keys[1]}</kbd></button></div>`,'창 접힘');
 }
 const modes={screen:'전체 화면',window:'창',region:'영역'};
 function camera(){

@@ -175,7 +175,7 @@ fn check_permission() -> Result<()> {
     }
     // These Quartz functions take no pointers and only query/request the app's capture permission.
     ensure!(unsafe { CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() },
-            "시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 기록에서 SnapContext를 허용하고 앱을 다시 여세요.");
+            "시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 기록에서 Captr를 허용하고 앱을 다시 여세요.");
     Ok(())
 }
 

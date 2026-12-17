@@ -1,6 +1,6 @@
 {
   "identifier": "desktop",
-  "description": "Local SnapContext windows",
+  "description": "Local Captr windows",
   "windows": ["main", "capture", "capture-*", "toast", "preview"],
   "permissions": [
     "core:event:allow-listen",
