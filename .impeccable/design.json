@@ -1,0 +1,176 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-11T06:50:59.228Z",
+  "title": "SnapContext 캡처 기록 디자인 시스템",
+  "extensions": {
+    "colorMeta": {
+      "ink": {
+        "role": "neutral",
+        "displayName": "본문",
+        "canonical": "#202b38"
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "보조 정보",
+        "canonical": "#536478"
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "구분선",
+        "canonical": "#dbe2eb"
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "새 캡처와 작업",
+        "canonical": "#254f82"
+      },
+      "accent-hover": {
+        "role": "primary",
+        "displayName": "새 캡처 호버",
+        "canonical": "#1c416e"
+      },
+      "paper": {
+        "role": "neutral",
+        "displayName": "창 바탕",
+        "canonical": "#f7f9fc"
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "카드와 입력창",
+        "canonical": "#fff"
+      },
+      "toolbar": {
+        "role": "neutral",
+        "displayName": "도구 영역",
+        "canonical": "#eaf0f7"
+      },
+      "selected": {
+        "role": "primary",
+        "displayName": "선택 바탕",
+        "canonical": "#e6eef9"
+      },
+      "selection-edge": {
+        "role": "primary",
+        "displayName": "선택과 포커스 윤곽",
+        "canonical": "#426fa5"
+      },
+      "warning-ink": {
+        "role": "tertiary",
+        "displayName": "예약과 설정 경고",
+        "canonical": "#815224"
+      },
+      "thumb-ground": {
+        "role": "neutral",
+        "displayName": "썸네일 바탕",
+        "canonical": "#e7edf4"
+      }
+    },
+    "typographyMeta": {
+      "body": {
+        "displayName": "기본 글꼴",
+        "purpose": "기록 창과 조작 요소에 적용되는 기본 글꼴이다."
+      },
+      "headline": {
+        "displayName": "화면 제목",
+        "purpose": "최근 캡처 제목에 쓴다."
+      },
+      "day-title": {
+        "displayName": "날짜 제목",
+        "purpose": "날짜별 캡처 그룹의 제목에 쓴다."
+      },
+      "action": {
+        "displayName": "주요 작업",
+        "purpose": "새 캡처와 대화상자 조작 버튼에 쓴다."
+      },
+      "filename": {
+        "displayName": "파일명",
+        "purpose": "썸네일 아래 첫 줄에 캡처 파일명을 표시한다."
+      },
+      "metadata": {
+        "displayName": "메타데이터",
+        "purpose": "하단 설명에 캡처 시각, 앱 또는 이미지 크기를 표시한다."
+      },
+      "deletion-deadline": {
+        "displayName": "삭제 예약 시각",
+        "purpose": "삭제 예약 문구와 시각에 쓴다."
+      }
+    },
+    "shadows": [
+      {
+        "name": "size-active",
+        "value": "0 1px 2px #253f6324",
+        "purpose": "선택한 크기 버튼을 구분한다."
+      },
+      {
+        "name": "delete-dialog",
+        "value": "0 12px 40px #13271a24",
+        "purpose": "삭제 예약 대화상자를 배경과 구분한다."
+      },
+      {
+        "name": "search-focus",
+        "value": "0 0 0 2px #e6eef9",
+        "purpose": "검색창에 포커스가 있을 때 입력창 둘레를 표시한다."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "compact-gutter",
+        "value": "390px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "새 캡처",
+      "kind": "button",
+      "refersTo": "capture-button",
+      "description": "기록 창에서 새 캡처를 시작한다.",
+      "html": "<button class=\"ds-capture ds-focus\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M5 12h14m-7-7v14\"/></svg>새 캡처</button>",
+      "css": ".ds-capture { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 8px 12px; border: 0; border-radius: 7px; background: #254f82; color: #fff; font: inherit; font-size: 12px; font-weight: 630; cursor: pointer; } .ds-capture:hover { background: #1c416e; } .ds-capture:disabled { cursor: default; opacity: .55; } .ds-focus:focus-visible { outline: 2px solid #426fa5; outline-offset: 2px; }"
+    },
+    {
+      "name": "캡처 검색",
+      "kind": "input",
+      "refersTo": "capture-search",
+      "description": "파일명, 앱, 날짜로 갤러리를 검색한다.",
+      "html": "<label class=\"ds-search\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"m21 21-4.35-4.35\"/></svg><input class=\"ds-search-field\" type=\"search\" aria-label=\"캡처 검색\" placeholder=\"파일명, 앱, 날짜 검색\"><kbd class=\"ds-search-key\" aria-hidden=\"true\">/</kbd></label>",
+      "css": ".ds-search { box-sizing: border-box; min-width: 0; height: 34px; padding: 0 8px 0 9px; display: flex; align-items: center; gap: 7px; border: 1px solid #dbe2eb; border-radius: 7px; background: #fff; color: #536478; } .ds-search:focus-within { border-color: #426fa5; box-shadow: 0 0 0 2px #e6eef9; } .ds-search-field { flex: 1; width: 0; border: 0; outline: none; background: none; color: #202b38; caret-color: #254f82; font: inherit; font-size: 12px; } .ds-search-field::placeholder { color: #536478; } .ds-search-key { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; min-width: 16px; padding: 1px 5px; border: 1px solid #dbe2eb; border-bottom-width: 2px; background: #fff; border-radius: 4px; font: 10px/13px Inter, system-ui, sans-serif; }"
+    },
+    {
+      "name": "썸네일 크기 조절",
+      "kind": "input",
+      "refersTo": "thumbnail-size-control",
+      "description": "썸네일 밀도를 세 단계에서 고른다.",
+      "html": "<div class=\"ds-size\" role=\"group\" aria-label=\"썸네일 크기\"><button class=\"ds-segment ds-focus\" aria-pressed=\"false\">작게</button><button class=\"ds-segment ds-focus\" aria-pressed=\"true\">보통</button><button class=\"ds-segment ds-focus\" aria-pressed=\"false\">크게</button></div>",
+      "css": ".ds-size { box-sizing: border-box; height: 34px; display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid #dbe2eb; border-radius: 7px; background: #eaf0f7; } .ds-segment { height: 28px; min-width: 40px; padding: 0 6px; border: 0; border-radius: 5px; background: none; color: #536478; font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; } .ds-segment:hover { background: #e6eef9; } .ds-segment[aria-pressed='true'] { background: #fff; color: #254f82; box-shadow: 0 1px 2px #253f6324; } .ds-focus:focus-visible { outline: 2px solid #426fa5; outline-offset: 2px; }"
+    },
+    {
+      "name": "선택된 캡처 카드",
+      "kind": "card",
+      "refersTo": "capture-card-selected",
+      "description": "선택 윤곽선과 체크 표시를 썸네일 위에 표시한다.",
+      "html": "<article class=\"ds-card ds-selected\"><div class=\"ds-image-wrap\"><button class=\"ds-thumb ds-focus\" aria-label=\"복사\"><svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><circle cx=\"9\" cy=\"9\" r=\"2\"/><path d=\"m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21\"/></svg></button><button class=\"ds-check ds-focus\" role=\"checkbox\" aria-checked=\"true\" aria-label=\"선택\"><svg width=\"13\" height=\"13\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path stroke-width=\"3\" d=\"m20 6-11 11-5-5\"/></svg></button></div></article>",
+      "css": ".ds-card { min-width: 0; overflow: hidden; border: 1px solid #dbe2eb; border-radius: 8px; background: #fff; } .ds-card:hover { border-color: #98adc5; } .ds-card.ds-selected { border-color: #426fa5; outline: 1px solid #426fa5; background: #e6eef9; } .ds-image-wrap { position: relative; background: #e7edf4; border-bottom: 1px solid #dbe2eb; } .ds-thumb { width: 100%; aspect-ratio: 16 / 10; display: flex; align-items: center; justify-content: center; padding: 0; border: 0; background: none; color: #536478; cursor: grab; touch-action: none; } .ds-thumb:active { cursor: grabbing; } .ds-focus:focus-visible { outline: 2px solid #426fa5; outline-offset: 2px; } .ds-thumb:focus-visible { position: relative; z-index: 1; outline-offset: -3px; } .ds-check { position: absolute; top: 5px; right: 5px; width: 24px; height: 24px; padding: 0; display: grid; place-content: center; border: 1px solid #687d96; border-radius: 6px; background: #fff; opacity: 0; cursor: pointer; } .ds-card:hover .ds-check, .ds-card:focus-within .ds-check, .ds-check[aria-checked='true'] { opacity: 1; } @media (hover: none) { .ds-check { opacity: 1; } } .ds-check[aria-checked='true'] { border-color: #254f82; background: #254f82; color: #fff; }"
+    },
+    {
+      "name": "기록 하단 바",
+      "kind": "nav",
+      "refersTo": "history-footer",
+      "description": "폴더를 열거나 선택 동작을 확인할 수 있는 고정 높이의 하단 바다.",
+      "html": "<footer class=\"ds-footer\"><button class=\"ds-folder ds-focus\"><svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m6 14 1.5-2.9A2 2 0 0 1 9.2 10H20a2 2 0 0 1 1.9 2.6l-1.4 4.8a2 2 0 0 1-1.9 1.6H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.7.9l.8 1.2a2 2 0 0 0 1.6.9H18a2 2 0 0 1 2 2v2\"/></svg>캡처 폴더</button><span class=\"ds-hint\">빈 공간을 끌어 여러 장 선택</span></footer>",
+      "css": ".ds-footer { box-sizing: border-box; height: 44px; padding: 0 16px; display: flex; align-items: center; justify-content: space-between; border-top: 1px solid #dbe2eb; background: #fff; color: #536478; } .ds-folder, .ds-hint { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; } .ds-folder { padding: 5px 6px; border: 0; border-radius: 5px; background: none; color: inherit; cursor: pointer; } .ds-folder:hover { background: #eaf0f7; color: #202b38; } .ds-focus:focus-visible { outline: 2px solid #426fa5; outline-offset: 2px; } @media (max-width: 390px) { .ds-footer { padding: 0 12px; } }"
+    }
+  ],
+  "narrative": {
+    "northStar": "캡처 갤러리",
+    "overview": "밝은 청회색 바탕 위에 캡처를 날짜별로 배치한다. 썸네일로 화면을 알아보고, 파일명과 시각으로 원하는 캡처를 확인할 수 있도록 정보의 순서를 잡는다.\n\n캡처 기록 창과 캡처 도구 막대는 같은 색상 토큰을 사용한다. 도구 막대는 화면 위에서 선택한 모드를 찾기 쉽도록 진한 파란색으로 표시한다.",
+    "keyCharacteristics": [
+      "화면 전체를 담는 16:10 썸네일",
+      "검색 옆에 놓인 세 단계 크기 조절",
+      "파란 윤곽선과 체크 표시로 드러나는 선택 상태"
+    ],
+    "rules": [],
+    "dos": [],
+    "donts": []
+  }
+}
