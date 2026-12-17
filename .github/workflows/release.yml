@@ -1,4 +1,4 @@
-name: Release SnapContext
+name: Release Captr
 
 on:
   push:
@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: snapcontext-release
+  group: captr-release
   cancel-in-progress: false
 
 jobs:
@@ -64,17 +64,17 @@ jobs:
             runner: windows-2025
             target: x86_64-pc-windows-msvc
             bundle: nsis
-            asset: SnapContext-windows-x64-setup.exe
+            asset: Captr-windows-x64-setup.exe
           - platform: Linux x64
             runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             bundle: appimage
-            asset: SnapContext-linux-x64.AppImage
+            asset: Captr-linux-x64.AppImage
           - platform: macOS Apple Silicon
             runner: macos-15
             target: aarch64-apple-darwin
             bundle: dmg
-            asset: SnapContext-macos-arm64.dmg
+            asset: Captr-macos-arm64.dmg
     env:
       RUST_TARGET: ${{ matrix.target }}
       BUNDLE: ${{ matrix.bundle }}
@@ -113,6 +113,20 @@ jobs:
           APPLE_SIGNING_IDENTITY: '-'
           TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
         run: npm run tauri build -- --target "$RUST_TARGET" --bundles "$BUNDLE" -- --locked
+
+      - name: Package for Microsoft Store
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/package-msix.ps1 -Executable "src-tauri/target/$env:RUST_TARGET/release/captr.exe"
+
+      - name: Save unsigned Partner Center submission separately
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-captr-x64
+          path: src-tauri/target/store/*.msix
+          if-no-files-found: error
+          overwrite: true
 
       - name: Stage one installer
         shell: bash
@@ -153,7 +167,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.release-please.outputs.tag }}
         run: |
-          assets=(SnapContext-linux-x64.AppImage SnapContext-macos-arm64.dmg SnapContext-windows-x64-setup.exe)
+          assets=(Captr-linux-x64.AppImage Captr-macos-arm64.dmg Captr-windows-x64-setup.exe)
           for asset in "${assets[@]}"; do
             test -s "$asset"
           done
@@ -170,3 +184,43 @@ jobs:
             exit 1
           fi
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+
+  store:
+    name: Submit to Microsoft Store
+    needs: [release-please, publish]
+    # Skipped until the Partner Center product ID is configured for the environment.
+    if: vars.STORE_PRODUCT_ID != ''
+    runs-on: windows-2025
+    timeout-minutes: 30
+    environment: microsoft-store
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: store-captr-x64
+          path: store
+
+      - name: Install Microsoft Store Developer CLI
+        uses: microsoft/setup-msstore-cli@cc9910a8d59f2eb55cbb83df0a3800cf3b5300e0 # v1.4
+
+      - name: Sign in to Partner Center
+        shell: pwsh
+        env:
+          TENANT_ID: ${{ secrets.PARTNER_CENTER_TENANT_ID }}
+          SELLER_ID: ${{ secrets.PARTNER_CENTER_SELLER_ID }}
+          CLIENT_ID: ${{ secrets.PARTNER_CENTER_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.PARTNER_CENTER_CLIENT_SECRET }}
+        run: |
+          msstore reconfigure --tenantId $env:TENANT_ID --sellerId $env:SELLER_ID `
+            --clientId $env:CLIENT_ID --clientSecret $env:CLIENT_SECRET
+          if ($LASTEXITCODE -ne 0) { throw 'Partner Center sign-in failed.' }
+
+      - name: Upload package and submit for certification
+        shell: pwsh
+        env:
+          PRODUCT_ID: ${{ vars.STORE_PRODUCT_ID }}
+        run: |
+          $packages = @(Get-ChildItem store -Filter *.msix)
+          if ($packages.Count -ne 1) { throw "Expected one MSIX package, found $($packages.Count)." }
+          # Reuses the listing, screenshots and age rating from the last published submission.
+          msstore publish $packages[0].FullName --appId $env:PRODUCT_ID
+          if ($LASTEXITCODE -ne 0) { throw 'Microsoft Store submission failed.' }

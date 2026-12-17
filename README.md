@@ -1,7 +1,7 @@
 <p align="center">
   <img src="src-tauri/icons/128x128.png" width="72" height="72" alt="">
 </p>
-<h1 align="center">SnapContext</h1>
+<h1 align="center">Captr</h1>
 <p align="center"><strong>화면을 찍고, 필요한 순간에 바로 붙여넣으세요.</strong></p>
 <p align="center">
   캡처하면 그림 파일이 저장되고 곧바로 붙여넣을 수 있습니다.<br>
@@ -16,26 +16,26 @@
 
 ## 설치하기
 
-사용 중인 컴퓨터에 맞는 안내를 따라 하세요.
+최신 릴리스에서 운영체제에 맞는 파일을 선택하세요. 이름 변경 전 릴리스에는 SnapContext로 표시됩니다.
 
 ### Windows
 
-**[Windows 설치 파일 다운로드 (.exe)](https://github.com/acee90/snap-context/releases/latest/download/SnapContext-windows-x64-setup.exe)** · 64비트(x64) PC용
+**[Windows 설치 파일 다운로드 (.exe)](https://github.com/acee90/snap-context/releases/latest)** · 64비트(x64) PC용
 
-1. **다운로드** 폴더에서 `SnapContext-windows-x64-setup.exe`를 두 번 클릭합니다.
-2. 설치 화면을 따라 설치를 마칩니다. **시작 메뉴**에서 `SnapContext`를 검색해 엽니다.
+1. **다운로드** 폴더에서 `Captr-windows-x64-setup.exe`를 두 번 클릭합니다.
+2. 설치 화면을 따라 설치를 마칩니다. **시작 메뉴**에서 `Captr`를 검색해 엽니다.
 
 설치 파일은 미서명 상태입니다. **Windows의 PC 보호** 화면이 나오면, 위 다운로드 링크로 받은 파일인지 확인한 뒤 **추가 정보 → 실행**을 선택할 수 있습니다.
 
 ### macOS
 
-**[Mac 설치 파일 다운로드 (.dmg)](https://github.com/acee90/snap-context/releases/latest/download/SnapContext-macos-arm64.dmg)** · Apple Silicon(M1 이상), macOS 12.3 이상
+**[Mac 설치 파일 다운로드 (.dmg)](https://github.com/acee90/snap-context/releases/latest)** · Apple Silicon(M1 이상), macOS 12.3 이상
 
 Mac이 Apple Silicon 모델인지 모르겠다면 ** → 이 Mac에 관하여**에서 칩 이름을 확인하세요.
 
-1. **다운로드** 폴더에서 `SnapContext-macos-arm64.dmg`를 두 번 클릭합니다.
-2. 열린 창에서 **SnapContext**를 **응용 프로그램** 폴더에 끌어다 놓습니다. Finder의 **응용 프로그램**에서 SnapContext를 엽니다.
-3. 첫 캡처 때 macOS가 화면 기록 권한을 요청하면 SnapContext에 허용해 주세요. macOS 버전에 따라 **화면 기록** 또는 **화면 및 시스템 오디오 녹음**으로 표시됩니다. 허용 후 앱을 다시 열라는 메시지가 뜨면 재실행합니다. [화면 기록 권한 안내](https://support.apple.com/ko-kr/guide/mac-help/mchld6aa7d23/27/mac/27)
+1. **다운로드** 폴더에서 `Captr-macos-arm64.dmg`를 두 번 클릭합니다.
+2. 열린 창에서 **Captr**를 **응용 프로그램** 폴더에 끌어다 놓습니다. Finder의 **응용 프로그램**에서 Captr를 엽니다.
+3. 첫 캡처 때 macOS가 화면 기록 권한을 요청하면 Captr에 허용해 주세요. macOS 버전에 따라 **화면 기록** 또는 **화면 및 시스템 오디오 녹음**으로 표시됩니다. 허용 후 앱을 다시 열라는 메시지가 뜨면 재실행합니다. [화면 기록 권한 안내](https://support.apple.com/ko-kr/guide/mac-help/mchld6aa7d23/27/mac/27)
 
 Mac 앱에는 임시 서명이 적용되어 있습니다. 위 링크로 받은 앱이 첫 실행 때 차단되면, 앱 열기를 시도한 뒤 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**를 선택할 수 있습니다. macOS 12에서는 **시스템 환경설정 → 보안 및 개인 정보 보호 → 일반**에서 열기 옵션을 찾으세요. [Apple의 앱 열기 안내](https://support.apple.com/ko-kr/102445)
 
@@ -56,19 +56,19 @@ bash -c "$installer"
 '
 ```
 
-설치가 끝나면 **앱 메뉴**에서 `SnapContext`를 검색해 엽니다. 관리자 권한 없이 현재 계정에 설치됩니다. 업데이트할 때는 앱을 종료하고 같은 명령을 다시 실행하세요. [설치 스크립트 보기](scripts/install-linux.sh) · [AppImage 직접 다운로드](https://github.com/acee90/snap-context/releases/latest/download/SnapContext-linux-x64.AppImage)
+설치가 끝나면 **앱 메뉴**에서 `Captr`를 검색해 엽니다. 관리자 권한 없이 현재 계정에 설치됩니다. 업데이트할 때는 앱을 종료하고 같은 명령을 다시 실행하세요. [설치 스크립트 보기](scripts/install-linux.sh) · [AppImage 다운로드](https://github.com/acee90/snap-context/releases/latest)
 
 단축키가 반응하지 않으면 앱 창의 **새 캡처** 버튼을 사용해 보세요. Linux의 전역 단축키는 X11 세션에서 사용할 수 있습니다.
 
 ## 첫 캡처 해보기
 
-1. SnapContext를 열고 **새 캡처**를 누릅니다. 키보드에서 시작하려면 Windows·Linux는 `Ctrl + Shift + 7`, Mac은 `⌘ + Shift + 7`을 누르세요.
+1. Captr를 열고 **새 캡처**를 누릅니다. 키보드에서 시작하려면 Windows·Linux는 `Ctrl + Shift + 7`, Mac은 `⌘ + Shift + 7`을 누르세요.
 2. 화면에서 찍고 싶은 부분을 마우스로 드래그합니다. 창 하나나 화면 전체를 찍으려면 도구 막대에서 모드를 바꿀 수 있습니다. Mac에서는 전체 화면은 `1`, 창은 `2`, 영역은 `3`으로 선택합니다. `Esc`를 누르면 취소됩니다.
 3. 채팅이나 메일에서 `Ctrl + V` 또는 `⌘ + V`를 누르면 방금 찍은 이미지를 붙여넣을 수 있습니다. 파일로 첨부하려면 화면 오른쪽 아래에 잠깐 나타나는 작은 이미지를 첨부할 곳으로 끌어다 놓으세요. [캡처 도구 막대](docs/capture.png) · [캡처 직후 화면](docs/saved.png)
 
 ### 찍어 둔 화면 다시 쓰기
 
-시스템 트레이 메뉴에서 **SnapContext 열기**를 누르면 최근 캡처가 열립니다. **새 캡처**로 바로 캡처하거나 **종료**로 앱을 종료할 수 있습니다. 메뉴 오른쪽에는 현재 등록된 단축키가 표시되며, 설정에서 변경하면 바로 반영됩니다.
+시스템 트레이 메뉴에서 **Captr 열기**를 누르면 최근 캡처가 열립니다. **새 캡처**로 바로 캡처하거나 **종료**로 앱을 종료할 수 있습니다. 메뉴 오른쪽에는 현재 등록된 단축키가 표시되며, 설정에서 변경하면 바로 반영됩니다.
 
 **최근 캡처**는 Windows·Linux에서 `Ctrl + Shift + 8`, Mac에서 `⌘ + Shift + 8`로 엽니다. 상단에서 파일명, 앱, 날짜, 본문 텍스트를 검색할 수 있습니다. 격자 아이콘으로 썸네일 크기와 표시할 정보를 함께 바꿀 수 있습니다.
 
@@ -81,10 +81,10 @@ bash -c "$installer"
 이미지나 이름을 클릭하면 선택되고 다시 클릭하면 선택이 해제됩니다. 빈 공간이나 촬영 시간에서 드래그하면 여러 장을 선택할 수 있습니다. 한 장을 선택하고 **복사** 또는 `Ctrl + C`(Mac은 `⌘ + C`)로 복사하세요. 여러 장을 첨부하려면 선택한 이미지 중 하나를 채팅이나 메일의 첨부 영역으로 끌어다 놓으세요.
 
 <p align="center">
-  <img src="docs/history.png" width="360" alt="SnapContext 최근 캡처에서 이미지 두 장을 선택한 화면">
+  <img src="docs/history.png" width="360" alt="Captr 최근 캡처에서 이미지 두 장을 선택한 화면">
 </p>
 
-새 캡처는 Mac에서 **데스크탑**, Windows·Linux에서 **그림 → Screenshots** 폴더에 PNG로 저장됩니다. 기존 파일은 **그림 → SnapContext**에서 계속 읽으며 보관 폴더는 그 아래 **Archive**입니다. 30일이 지나면 휴지통으로 이동하므로 계속 쓰고 싶은 이미지는 최근 캡처에서 선택한 뒤 **보관**을 눌러 주세요. [전체 릴리스 및 변경 사항](https://github.com/acee90/snap-context/releases)
+새 캡처는 Mac에서 **데스크탑**, Windows·Linux에서 **그림 → Screenshots** 폴더에 PNG로 저장됩니다. 보관 폴더는 **그림 → Captr → Archive**입니다. 기존 **그림 → SnapContext** 폴더가 있으면 이전 파일과 보관 폴더를 그대로 사용합니다. 30일이 지나면 휴지통으로 이동하므로 계속 쓰고 싶은 이미지는 최근 캡처에서 선택한 뒤 **보관**을 눌러 주세요. [전체 릴리스 및 변경 사항](https://github.com/acee90/snap-context/releases)
 
 디자인 시안은 [미리보기 HTML](docs/ui-preview.html)과 [비교 영상](docs/ui-comparison.gif)에서 확인할 수 있습니다.
 
@@ -136,6 +136,36 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml
 
 `main`에 반영된 Conventional Commits를 바탕으로 release-please가 버전과 변경 기록을 갱신하는 PR을 엽니다. 이 PR을 병합하면 GitHub Actions가 태그에서 운영체제별 설치 파일을 빌드하고, 세 파일이 모두 준비되면 릴리스를 공개합니다. 실패한 초안은 [릴리스 워크플로](https://github.com/acee90/snap-context/actions/workflows/release.yml)에 `release_tag`를 지정해 다시 빌드할 수 있습니다.
 
-[제품 기획서](snapcontext-project-spec.md)
+### Microsoft Store 제출용 MSIX
+
+Windows x64에서 PowerShell 7과 Windows SDK의 MakeAppx를 설치한 뒤 `npm run build:msix`를 실행합니다. 결과는 `src-tauri/target/store/`에 생성됩니다. GitHub Actions 릴리스 빌드에서는 `store-captr-x64` 아티팩트를 내려받아 압축을 풀면 됩니다.
+
+파트너 센터에서 **Captr → 제출 → 패키지**에 서명 전 `.msix` 파일을 올립니다. 일반 배포용 설치 파일은 GitHub Releases에서 제공합니다. Store 패키지에는 WebView2 런타임이 포함되지 않으므로 실행 환경에 Microsoft Edge WebView2 Runtime이 필요합니다.
+
+[Store 버전 규칙](https://learn.microsoft.com/windows/apps/publish/publish-your-app/package-version-numbering)에 맞춰 앱 버전의 첫 숫자에 1을 더하고 마지막 숫자를 0으로 둡니다. 앱 버전 `0.2.0`은 MSIX 버전 `1.2.0.0`이 됩니다.
+
+`runFullTrust` 사용 사유가 필요한 경우 다음 설명을 사용할 수 있습니다.
+
+> Captr is a Win32 desktop app that uses global keyboard shortcuts and a system tray icon to start user-initiated screen captures. It uses desktop APIs to display selection overlays, save screenshots locally, and copy images and recognized text to the clipboard. It does not require administrator privileges.
+
+### Microsoft Store 자동 제출
+
+GitHub 릴리스가 공개되면 `store` 작업이 MSIX를 파트너 센터에 올리고 인증을 요청합니다. Store 설명, 스크린샷, 연령 등급은 마지막으로 게시된 제출 내용을 그대로 사용합니다. 처음 한 번 다음을 설정합니다.
+
+1. 파트너 센터 **계정 설정 → 사용자 관리 → Microsoft Entra 애플리케이션**에서 애플리케이션을 만들고 **관리자** 역할을 준 뒤 키(클라이언트 비밀)를 발급합니다.
+2. GitHub 저장소 **Settings → Environments**에 `microsoft-store` 환경을 만들고 다음 비밀 값을 환경에 등록합니다.
+
+| 이름 | 값 |
+|---|---|
+| `PARTNER_CENTER_TENANT_ID` | 테넌트 ID |
+| `PARTNER_CENTER_CLIENT_ID` | 애플리케이션(클라이언트) ID |
+| `PARTNER_CENTER_CLIENT_SECRET` | 발급한 키 |
+| `PARTNER_CENTER_SELLER_ID` | **계정 설정 → 법률 정보 → 판매자 ID** |
+
+3. **Settings → Secrets and variables → Actions → Variables**에 저장소 변수 `STORE_PRODUCT_ID`를 추가하고 **Captr → 제품 관리 → 제품 ID**(`9N…`로 시작하는 Store ID)를 넣습니다. 환경 변수가 아니라 저장소 변수여야 합니다.
+
+`STORE_PRODUCT_ID`가 없으면 Store 제출은 건너뜁니다. 제출 전에 직접 승인하려면 환경에 **Required reviewers**를 지정하세요. 제출이 실패하면 GitHub 릴리스는 유지되므로 실패한 실행의 `store` 작업만 다시 실행하면 됩니다. 파트너 센터에 진행 중인 제출이 남아 있으면 먼저 삭제해야 합니다.
+
+[제품 기획서](captr-project-spec.md)
 
 </details>
