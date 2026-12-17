@@ -32,6 +32,7 @@
     type Capture,
     type Preferences,
   } from './api';
+  import { ariaKeys, keyLabel, matches } from './keymap.svelte';
   import Thumbnail from './Thumbnail.svelte';
   import Settings from './Settings.svelte';
 
@@ -71,6 +72,7 @@
   let selectionAnchor: number | null = null;
   let prefs = $state<Preferences>({
     keys: { capture: 'Control+Shift+7', history: 'Control+Shift+8' },
+    appKeys: '',
     warning: '',
     mac: false,
   });
@@ -296,6 +298,15 @@
   }
   function copy(id: number) {
     void run(() => invoke('copy_capture', { id }), '클립보드에 복사했어요.');
+  }
+  // Several images cannot share one clipboard bitmap, so they are copied as files.
+  function copySelection() {
+    if (selection.length === 1) return copy(selection[0]);
+    const ids = shots.filter((s) => selected.has(s.id)).map((s) => s.id);
+    void run(
+      () => invoke('copy_captures', { ids }),
+      `${ids.length}장을 파일로 복사했어요. 붙여넣으면 모두 첨부돼요.`,
+    );
   }
   async function copyText(id: number) {
     if (copyingTextId !== null) return;
@@ -621,8 +632,8 @@
         (e.target.isContentEditable || e.target.matches('input, textarea, select')))
     ) return;
     if (
-      e.key === 'F2' &&
-      !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
+      matches(e, 'history.rename') &&
+      !e.repeat &&
       !marquee && !gesture?.dragged
     ) {
       const item =
@@ -638,8 +649,8 @@
       return;
     }
     if (
-      (e.code === 'KeyE' || e.key.toLowerCase() === 'e') &&
-      !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
+      matches(e, 'history.edit') &&
+      !e.repeat &&
       !marquee && !gesture?.dragged
     ) {
       if (selection.length > 1) {
@@ -657,8 +668,8 @@
       return;
     }
     if (
-      (e.code === 'KeyT' || e.key.toLowerCase() === 't') &&
-      !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
+      matches(e, 'history.copyText') &&
+      !e.repeat &&
       !marquee && !gesture?.dragged
     ) {
       const item =
@@ -673,7 +684,7 @@
       }
       return;
     }
-    if (e.key === ' ' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+    if (matches(e, 'history.preview')) {
       if (!(e.target instanceof Element)) return;
       if (e.target.matches('[role="checkbox"]:focus-visible')) return;
       const hovered = collection?.querySelector("[data-capture-id]:hover");
@@ -683,7 +694,10 @@
           : undefined);
       if (item) {
         e.preventDefault();
-        if (!e.repeat) void run(() => invoke('open_preview', { ids: [item.id], edit: false }));
+        const ids = selection.length > 1 && selected.has(item.id)
+          ? shots.filter((s) => selected.has(s.id)).map((s) => s.id)
+          : [item.id];
+        if (!e.repeat) void run(() => invoke('open_preview', { ids, edit: false }));
       }
       return;
     }
@@ -697,15 +711,16 @@
       return;
     }
     if (
-      (e.key === 'Delete' || (prefs.mac && e.key === 'Backspace')) &&
-      !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey &&
+      (matches(e, 'history.delete') ||
+        (prefs.mac && e.key === 'Backspace' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey)) &&
+      !e.repeat &&
       !marquee && !gesture?.dragged && selection.length
     ) {
       e.preventDefault();
       void deleteSelected();
       return;
     }
-    if ((e.key === '/' && !e.metaKey && !e.ctrlKey) ||
+    if (matches(e, 'history.search') ||
         ((e.metaKey || e.ctrlKey) && e.code === 'KeyF')) {
       e.preventDefault();
       search?.focus();
@@ -715,9 +730,9 @@
       selection = filtered.map((v) => v.id);
       selectionAnchor = null;
     }
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c' && selection.length === 1) {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c' && selection.length) {
       e.preventDefault();
-      copy(selection[0]);
+      copySelection();
     }
   }
 </script>
@@ -740,9 +755,9 @@
 />
 <main class="shell history-shell">
   <header class="titlebar library-bar" data-tauri-drag-region>
-    <span class="wordmark" data-tauri-drag-region title="SnapContext">
+    <span class="wordmark" data-tauri-drag-region title="Captr">
       <span class="brand-icon"><Scan size={19} strokeWidth={2.3} /></span>
-      {#if settings}SnapContext{/if}
+      {#if settings}Captr{/if}
     </span>
     {#if !settings}
       <div class="search">
@@ -769,7 +784,7 @@
             }}><X size={14} /></button
           >
         {:else}
-          <kbd aria-hidden="true">/</kbd>
+          <kbd aria-hidden="true">{keyLabel('history.search')}</kbd>
         {/if}
       </div>
       <label class="size-control" title={'썸네일 크기 · ' + sizes.find(s => s.value === gridSize)?.label}>
@@ -854,9 +869,16 @@
             </div>
             <h2>아직 캡처가 없어요</h2>
             <p>새 캡처를 누르거나 단축키로 화면을 찍으세요.</p>
-            <button class="shortcut-hint" onclick={capture} aria-label="단축키로 실행하는 새 캡처">
-              {#each displayKeys(prefs.keys.capture, prefs.mac) as k}<kbd>{k}</kbd>{/each}
-            </button>
+            <dl class="key-guide" aria-label="주요 단축키">
+              <dt>{#each displayKeys(prefs.keys.capture, prefs.mac) as k}<kbd>{k}</kbd>{/each}</dt>
+              <dd>화면 캡처</dd>
+              <dt>{#each displayKeys(prefs.keys.history, prefs.mac) as k}<kbd>{k}</kbd>{/each}</dt>
+              <dd>Captr 열기</dd>
+              <dt><kbd>{keyLabel('editor.edit')}</kbd></dt>
+              <dd>미리보기에서 주석 편집</dd>
+              <dt><kbd>{keyLabel('editor.copyText')}</kbd></dt>
+              <dd>미리보기에서 텍스트 복사</dd>
+            </dl>
           </div>
         {:else if !filtered.length}
           <div class="empty">
@@ -892,7 +914,7 @@
                         title="클릭해 선택 또는 해제 · 두 번 클릭해 기본 앱에서 열기 · Space로 미리보기 · E로 주석 편집 · T로 텍스트 복사 · F2로 이름 변경 · 끌어 첨부"
                         aria-label={item.name + ' 선택'}
                         aria-pressed={selected.has(item.id)}
-                        aria-keyshortcuts="Space E T F2"
+                        aria-keyshortcuts={ariaKeys('history.preview', 'history.edit', 'history.copyText', 'history.rename')}
                         onpointerdown={(e) => startFileGesture(e, item.id)}
                         onpointermove={moveFileGesture}
                         onpointerup={endFileGesture}
@@ -1009,20 +1031,24 @@
         <div class="selection-summary">
           <strong>{selection.length}장 선택</strong>
         </div>
+        <button
+          class="mini-action"
+          title={selection.length > 1 ? '선택한 이미지를 파일로 복사 (붙여넣으면 모두 첨부)' : '이미지 복사'}
+          onclick={copySelection}
+        >
+          <Copy size={14} /> 복사
+        </button>
         {#if selection.length === 1}
-          <button class="mini-action" onclick={() => copy(selection[0])}>
-            <Copy size={14} /> 복사
-          </button>
           <button
             class="mini-action"
             disabled={copyingTextId !== null}
-            title="이미지에서 텍스트 추출해 복사 (T)"
+            title={`이미지에서 텍스트 추출해 복사 (${keyLabel('history.copyText')})`}
             onclick={() => void copyText(selection[0])}
           >
             <ScanText size={14} /> 텍스트
           </button>
         {:else}
-          <button class="mini-action" title="선택한 캡처 주석 편집 (E)" onclick={editSelection}>
+          <button class="mini-action" title={`선택한 캡처 주석 편집 (${keyLabel('history.edit')})`} onclick={editSelection}>
             <PenLine size={14} /> 주석 편집
           </button>
         {/if}
@@ -1033,7 +1059,7 @@
           class="mini-action danger-action"
           disabled={saving}
           title="선택한 캡처를 휴지통으로 보내기 (Delete)"
-          aria-keyshortcuts={prefs.mac ? 'Delete Backspace' : 'Delete'}
+          aria-keyshortcuts={ariaKeys('history.delete') + (prefs.mac ? ' Backspace' : '')}
           onclick={deleteSelected}
         ><Trash2 size={14} /> 삭제</button>
       {:else}
@@ -1067,19 +1093,19 @@
           const id = selection[0];
           closeContextMenu(true);
           if (id !== undefined) void copyText(id);
-        }}><ScanText size={14} /><span>텍스트 복사</span><kbd class="menu-kbd">T</kbd></button>
+        }}><ScanText size={14} /><span>텍스트 복사</span><kbd class="menu-kbd">{keyLabel('history.copyText')}</kbd></button>
         <button role="menuitem" tabindex="-1" onclick={() => {
           const target = shots.find((s) => s.id === selection[0]);
           if (target) openEditor(target);
-        }}><PenLine size={14} /><span>주석 편집</span><kbd class="menu-kbd">E</kbd></button>
+        }}><PenLine size={14} /><span>주석 편집</span><kbd class="menu-kbd">{keyLabel('history.edit')}</kbd></button>
         <button role="menuitem" tabindex="-1" onclick={() => {
           const target = shots.find((s) => s.id === selection[0]);
           closeContextMenu(false);
           if (target) void startRename(target);
-        }}><Pencil size={14} /><span>이름 변경</span><kbd class="menu-kbd">F2</kbd></button>
+        }}><Pencil size={14} /><span>이름 변경</span><kbd class="menu-kbd">{keyLabel('history.rename')}</kbd></button>
       {:else}
         <button role="menuitem" tabindex="-1" onclick={editSelection}>
-          <PenLine size={14} />{selection.length}장 주석 편집<kbd class="menu-kbd">E</kbd>
+          <PenLine size={14} />{selection.length}장 주석 편집<kbd class="menu-kbd">{keyLabel('history.edit')}</kbd>
         </button>
       {/if}
       <button role="menuitem" tabindex="-1" onclick={() => {

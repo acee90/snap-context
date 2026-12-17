@@ -1,20 +1,62 @@
 <script lang="ts">
-  import { ArrowLeft, Keyboard, Check } from '@lucide/svelte';
+  import { untrack } from 'svelte';
+  import { ArrowLeft, Keyboard, Check, RotateCcw } from '@lucide/svelte';
   import { invoke, displayKeys, type Preferences, type Keys } from './api';
+  import {
+    actions,
+    scopes,
+    fixedKeys,
+    currentBindings,
+    defaultBinding,
+    fromEvent,
+    keyParts,
+    mac,
+    serialize,
+  } from './keymap.svelte';
   let { initial, close, saved }: { initial: Preferences; close: () => void; saved: () => void } =
     $props();
+  const globals = [
+    { id: 'capture', label: '캡처 시작', note: '어느 앱에서든 화면 캡처를 시작해요.' },
+    { id: 'history', label: '최근 캡처 열기', note: '어느 앱에서든 Captr 창을 열어요.' },
+  ] as const;
   let keys = $state<Keys>({ capture: '', history: '' });
-  let recording = $state<keyof Keys | null>(null);
+  // In-app shortcuts being edited. Nothing is applied until 저장.
+  let app = $state<Record<string, string>>({});
+  let recording = $state<string | null>(null);
   let message = $state('');
   let saving = $state(false);
   $effect(() => {
     keys = { ...initial.keys };
+    // Only the listed actions keep custom keys; saving resets the rest to their defaults.
+    const current = untrack(currentBindings);
+    app = Object.fromEntries(actions.map((a) => [a.id, a.common ? current[a.id] : a.def]));
   });
+
+  const isGlobal = (id: string): id is keyof Keys => id === 'capture' || id === 'history';
+  const listed = actions.filter((a) => a.common);
+  const groups = scopes
+    .map((scope) => ({ ...scope, items: listed.filter((a) => a.scope === scope.id) }))
+    .filter((g) => g.items.length);
+  const changed = $derived(listed.some((a) => app[a.id] !== a.def));
+
+  function conflict(id: string, combo: string): string {
+    const action = actions.find((a) => a.id === id);
+    if (!action) return '';
+    const other = actions.find((a) => a.scope === action.scope && a.id !== id && app[a.id] === combo);
+    if (other) return `‘${other.label}’에서 이미 쓰는 키예요.`;
+    const fixed = fixedKeys[action.scope].find(
+      (f) => f.keys === combo && (!f.only || (f.only === 'mac') === mac),
+    );
+    if (fixed) return `‘${fixed.label}’에 고정된 키예요.`;
+    return '';
+  }
+
   function record(e: KeyboardEvent) {
     if (!recording) {
       if (e.key === 'Escape') close();
       return;
     }
+    // Keep the key from reaching the library behind this screen (Delete, Space, ...).
     e.preventDefault();
     e.stopPropagation();
     if (e.key === 'Escape') {
@@ -23,25 +65,49 @@
       return;
     }
     if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
-    const mods = [
-      e.ctrlKey ? 'Control' : '',
-      e.metaKey ? 'Command' : '',
-      e.altKey ? 'Alt' : '',
-      e.shiftKey ? 'Shift' : '',
-    ].filter(Boolean);
-    const key = e.code.replace(/^(Digit|Key)/, '');
-    if (!mods.length || !/^(?:[A-Z0-9]|F(?:[1-9]|1[0-9]|2[0-4]))$/.test(key)) {
-      message = '조합 키와 문자, 숫자 또는 기능 키를 함께 누르세요.';
-      return;
+    if (isGlobal(recording)) {
+      const mods = [
+        e.ctrlKey ? 'Control' : '',
+        e.metaKey ? 'Command' : '',
+        e.altKey ? 'Alt' : '',
+        e.shiftKey ? 'Shift' : '',
+      ].filter(Boolean);
+      const key = e.code.replace(/^(Digit|Key)/, '');
+      if (!mods.length || !/^(?:[A-Z0-9]|F(?:[1-9]|1[0-9]|2[0-4]))$/.test(key)) {
+        message = '조합 키와 문자, 숫자 또는 기능 키를 함께 누르세요.';
+        return;
+      }
+      keys[recording] = [...mods, key].join('+');
+    } else {
+      const combo = fromEvent(e);
+      if (!combo || e.altKey) {
+        message = '문자, 숫자, 기능 키, Space, Enter, Delete, / 중 하나를 누르세요. Alt 조합은 쓸 수 없어요.';
+        return;
+      }
+      const problem = conflict(recording, combo);
+      if (problem) {
+        message = problem;
+        return;
+      }
+      app[recording] = combo;
     }
-    keys[recording] = [...mods, key].join('+');
     recording = null;
     message = '';
   }
+
+  function resetAll() {
+    for (const a of actions) app[a.id] = a.def;
+    recording = null;
+    message = '';
+  }
+
   async function save() {
     saving = true;
     try {
-      await invoke('set_shortcuts', { keys: $state.snapshot(keys) });
+      await invoke('set_shortcuts', {
+        keys: $state.snapshot(keys),
+        appKeys: serialize($state.snapshot(app)),
+      });
       saved();
     } catch (e) {
       message = String(e);
@@ -49,36 +115,73 @@
       saving = false;
     }
   }
+
+  function start(id: string) {
+    recording = id;
+    message = '';
+  }
 </script>
 
 <svelte:window onkeydown={record} />
 <section class="settings">
   <button class="back" onclick={close}><ArrowLeft size={15} /> 최근 캡처</button>
   <h1>단축키 설정</h1>
-  <p class="muted intro">항목을 누르고 사용할 키 조합을 입력하세요.</p>
-  {#each ['capture', 'history'] as field}
-    {@const key = field as keyof Keys}
+  <p class="muted intro">
+    항목을 누르고 사용할 키를 입력하세요. 취소하려면 Esc를 누르세요.
+  </p>
+
+  <h2 class="settings-group">어디서든</h2>
+  {#each globals as g (g.id)}
     <div class="setting-row">
-      <label for={'shortcut-' + field}>{field === 'capture' ? '캡처 시작' : '최근 캡처 열기'}</label
-      >
+      <label for={'shortcut-' + g.id}>{g.label}</label>
       <button
-        id={'shortcut-' + field}
-        class:recording={recording === key}
+        id={'shortcut-' + g.id}
+        class:recording={recording === g.id}
         class="key-field"
-        onclick={() => {
-          recording = key;
-          message = '';
-        }}
+        onclick={() => start(g.id)}
       >
-        {#if recording === key}<Keyboard size={15} /> 키 입력 대기 중
-        {:else}{#each displayKeys(keys[key], initial.mac) as k}<kbd>{k}</kbd>{/each}{/if}
+        {#if recording === g.id}<Keyboard size={15} /> 키 입력 대기 중
+        {:else}{#each displayKeys(keys[g.id], initial.mac) as k}<kbd>{k}</kbd>{/each}{/if}
       </button>
     </div>
   {/each}
+
+  {#each groups as scope (scope.id)}
+    <h2 class="settings-group">{scope.title}</h2>
+    {#each scope.items as a (a.id)}
+      <div class="setting-row">
+        <label for={'shortcut-' + a.id}>{a.label}</label>
+        <div class="key-cell">
+          {#if app[a.id] !== a.def}
+            <button
+              class="icon small"
+              title={'기본값으로 되돌리기 (' + keyParts(defaultBinding(a.id)).join(' + ') + ')'}
+              aria-label={a.label + ' 기본값으로 되돌리기'}
+              onclick={() => (app[a.id] = a.def)}><RotateCcw size={13} /></button
+            >
+          {/if}
+          <button
+            id={'shortcut-' + a.id}
+            class:recording={recording === a.id}
+            class="key-field"
+            onclick={() => start(a.id)}
+          >
+            {#if recording === a.id}<Keyboard size={15} /> 키 입력 대기 중
+            {:else}{#each keyParts(app[a.id] ?? a.def) as k}<kbd>{k}</kbd>{/each}{/if}
+          </button>
+        </div>
+      </div>
+    {/each}
+  {/each}
+
   {#if message || initial.warning}<p class="form-error" role="status">
       {message || initial.warning}
     </p>{/if}
   <div class="settings-end">
+    <button class="quiet reset-all" disabled={!changed} onclick={resetAll}>
+      <RotateCcw size={14} /> 앱 안 단축키 기본값으로
+    </button>
+    <span class="spacer"></span>
     <button class="quiet" onclick={close}>취소</button>
     <button class="primary" disabled={recording !== null || saving} onclick={save}
       ><Check size={15} /> 저장</button

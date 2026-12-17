@@ -21,6 +21,8 @@ export interface Keys {
 }
 export interface Preferences {
   keys: Keys;
+  /** JSON of in-app shortcut overrides; see keymap.svelte.ts. */
+  appKeys: string;
   warning: string;
   mac: boolean;
 }
@@ -58,6 +60,11 @@ export function displayKeys(value: string, mac: boolean): string[] {
     Command: mac ? '⌘' : 'Win',
     Shift: mac ? '⇧' : 'Shift',
     Alt: mac ? '⌥' : 'Alt',
+    Mod: mac ? '⌘' : 'Ctrl',
+    Slash: '/',
+    Escape: 'Esc',
+    ArrowLeft: '←',
+    ArrowRight: '→',
   };
   return value.split('+').map((k) => names[k] || k.replace(/^(Key|Digit)/, ''));
 }

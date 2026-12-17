@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { Scan, AppWindow, Monitor, Lasso, X } from '@lucide/svelte';
   import { invoke, listen, type Mode, type Frame, type Point, type Rect } from './api';
+  import { keyLabel, matches } from './keymap.svelte';
   let frame = $state<Frame | null>(null),
     preview = $state(''),
     mode = $state<Mode>('region');
@@ -23,11 +24,13 @@
   const order = $derived<Mode[]>(
     frame?.mac ? ['screen', 'window', 'region'] : ['region', 'window', 'screen', 'freeform'],
   );
-  const keys = $derived<Record<Mode, string>>(
-    frame?.mac
-      ? { screen: '1', region: '3', window: '2', freeform: '' }
-      : { region: '1', window: '2', screen: '3', freeform: '4' },
-  );
+  // Shown on the mode buttons; the keys themselves come from the shortcut settings.
+  const keys = $derived<Record<Mode, string>>({
+    region: keyLabel('overlay.region'),
+    window: keyLabel('overlay.window'),
+    screen: keyLabel('overlay.screen'),
+    freeform: keyLabel('overlay.freeform'),
+  });
   const hovered = $derived(
     frame?.windows.find(
       (w) =>
@@ -191,27 +194,28 @@
     path = [];
   }
   function key(e: KeyboardEvent) {
-    if (!frame || busy || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === 'Escape') {
+    if (!frame || busy || e.isComposing) return;
+    const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
+    if (e.key === 'Escape' && plain) {
       e.preventDefault();
       void cancel();
       return;
     }
-    if (e.key.toLowerCase() === 'h') {
+    if (matches(e, 'overlay.hideTools')) {
       toolsVisible = !toolsVisible;
       return;
     }
-    if (e.key === 'Enter' && mode === 'screen') {
+    if (e.key === 'Enter' && plain && mode === 'screen') {
       e.preventDefault();
       void finish({ mode });
       return;
     }
-    if (frame.mac && e.code === 'Space' && (mode === 'region' || mode === 'window')) {
+    if (frame.mac && e.code === 'Space' && plain && (mode === 'region' || mode === 'window')) {
       e.preventDefault();
       setMode(mode === 'region' ? 'window' : 'region');
       return;
     }
-    const m = order.find((m) => keys[m] === e.key);
+    const m = order.find((m) => matches(e, 'overlay.' + m));
     if (m) {
       e.preventDefault();
       setMode(m);
@@ -311,7 +315,7 @@
         </div>
         <div class="capture-hint">
           <span class="capture-hint-message">{message}</span>
-          <span class="capture-hint-shortcuts">H 도구 숨기기 · Esc 취소</span>
+          <span class="capture-hint-shortcuts">{keyLabel('overlay.hideTools')} 도구 숨기기 · Esc 취소</span>
         </div>
       </div>
     {/if}

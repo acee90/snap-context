@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { History, Pencil, ScanText } from '@lucide/svelte';
+  import { History, Pencil, Trash2 } from '@lucide/svelte';
   import { invoke, listen, type Toast } from './api';
 
   let shot = $state<Toast | null>(null);
@@ -8,7 +8,7 @@
   let dragError = $state('');
   let toastStatus = $state('');
   let toastStatusError = $state(false);
-  let copyingText = $state(false);
+  let deleting = $state(false);
   let statusTimer: ReturnType<typeof setTimeout> | undefined;
   let gesture: { pointer: number; x: number; y: number; id: number } | null = null;
   let didDrag = false;
@@ -25,23 +25,18 @@
     }
   }
 
-  async function copyText(e: MouseEvent) {
+  // Moves the capture to the trash; the backend closes this toast on success.
+  async function remove(e: MouseEvent) {
     e.stopPropagation();
-    if (!shot || copyingText) return;
+    if (!shot || deleting) return;
     const id = shot.id;
-    copyingText = true;
-    setToastStatus('텍스트 추출 중…', false, 0);
+    deleting = true;
     try {
-      const count = await invoke<number>('copy_capture_text', { id });
-      if (shot?.id === id) {
-        setToastStatus(`텍스트 복사됨 (${count}자)`);
-      }
+      await invoke('delete_captures', { ids: [id] });
     } catch (error) {
-      if (shot?.id === id) {
-        setToastStatus(String(error), true, 4500);
-      }
+      if (shot?.id === id) setToastStatus(String(error), true, 4500);
     } finally {
-      copyingText = false;
+      deleting = false;
     }
   }
 
@@ -109,7 +104,7 @@
       clearTimeout(statusTimer);
       toastStatus = '';
       toastStatusError = false;
-      copyingText = false;
+      deleting = false;
       await tick();
       await invoke('present_toast', { id: info.id });
     }
@@ -173,18 +168,8 @@
       </button>
       <button
         class="toast-action-btn"
-        title="텍스트 복사"
-        aria-label={shot.name + ' 텍스트 복사'}
-        disabled={copyingText}
-        onpointerdown={(e) => e.stopPropagation()}
-        onclick={copyText}
-      >
-        <ScanText size={12} /> <span>텍스트</span>
-      </button>
-      <button
-        class="toast-action-btn"
-        title="빠른 주석 편집"
-        aria-label={shot.name + ' 주석 편집'}
+        title="미리보기 · 주석 편집 · 텍스트 복사"
+        aria-label={shot.name + ' 편집 및 텍스트 복사'}
         onpointerdown={(e) => e.stopPropagation()}
         onclick={(e) => {
           e.stopPropagation();
@@ -192,6 +177,16 @@
         }}
       >
         <Pencil size={12} /> <span>편집</span>
+      </button>
+      <button
+        class="toast-action-btn toast-delete-btn"
+        title="휴지통으로 삭제"
+        aria-label={shot.name + ' 삭제'}
+        disabled={deleting}
+        onpointerdown={(e) => e.stopPropagation()}
+        onclick={remove}
+      >
+        <Trash2 size={12} /> <span>삭제</span>
       </button>
     </div>
   </div>

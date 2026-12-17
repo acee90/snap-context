@@ -23,16 +23,17 @@
   import { devicePixelRatio } from 'svelte/reactivity/window';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { invoke, type Capture } from './api';
+  import { keyLabel, matches } from './keymap.svelte';
   import TextLayer from './TextLayer.svelte';
-  import Thumbnail from './Thumbnail.svelte';
 
   let { items, edit }: { items: Capture[]; edit: boolean } = $props();
 
+  // Tool ids double as shortcut ids: `editor.rect`, `editor.arrow`, ...
   const tools = [
-    { id: 'rect', label: '사각형', key: 'R', icon: Square },
-    { id: 'arrow', label: '화살표', key: 'A', icon: ArrowUpRight },
-    { id: 'mosaic', label: '모자이크', key: 'M', icon: Grid2x2 },
-    { id: 'number', label: '번호', key: 'N', icon: Hash },
+    { id: 'rect', label: '사각형', icon: Square },
+    { id: 'arrow', label: '화살표', icon: ArrowUpRight },
+    { id: 'mosaic', label: '모자이크', icon: Grid2x2 },
+    { id: 'number', label: '번호', icon: Hash },
   ] as const;
   type Tool = typeof tools[number]['id'];
   type ShapeAnnotation = {
@@ -52,9 +53,9 @@
   type Annotation = ShapeAnnotation | NumberAnnotation;
 
   const swatches = [
-    { value: '#dc2626', label: '빨강', key: '1' },
-    { value: '#254f82', label: '파랑', key: '2' },
-    { value: '#d97706', label: '주황', key: '3' },
+    { id: 'red', value: '#dc2626', label: '빨강' },
+    { id: 'blue', value: '#254f82', label: '파랑' },
+    { id: 'orange', value: '#d97706', label: '주황' },
   ] as const;
 
   let capture = $state<Capture | null>(null);
@@ -159,7 +160,6 @@
   };
   let pages = $state<Page[]>([]);
   let index = $state(0);
-  let strip = $state<HTMLDivElement>();
   const batch = $derived(pages.length > 1);
 
   function remember() {
@@ -188,7 +188,6 @@
     error = '';
     annotations = marks;
     undone = redo;
-    void tick().then(() => strip?.children[next]?.scrollIntoView({ inline: "nearest", block: "nearest" }));
     draft = null;
     activePointer = null;
     baseImageData = null;
@@ -530,19 +529,38 @@
       // Save oldest first so history displays the new copies in the same order.
       for (let i = pages.length - 1; i >= 0; i--) {
         const page = pages[i];
-        if (page.copy) continue;
+        // Untouched captures are copied as they are; only edited ones get a new file.
+        if (page.copy || page.marks.length === 0) continue;
         if (index !== i || !ready) await loadCapture(i);
         const bytes = await encodeImage();
         page.copy = await invoke<Capture>('save_annotated_capture', bytes, {
           headers: { 'x-capture-id': String(page.item.id), 'x-save-mode': 'batch-copy' },
         });
       }
-      await finish(pages.map(p => p.copy!.id));
+      const ids = pages.map(p => p.copy?.id ?? p.item.id);
+      await invoke('copy_captures', { ids });
+      // New copies are shown selected in the library; with no edits there is nothing new to show.
+      if (pages.some(p => p.copy)) await finish(ids);
+      else await finish();
     } catch (e) {
-      const completed = pages.filter(p => p.copy).length;
-      error = completed + '/' + pages.length + '장 저장됨 · ' + String(e);
+      const edited = pages.filter(p => p.marks.length > 0);
+      error = edited.filter(p => p.copy).length + '/' + edited.length + '장 저장됨 · ' + String(e);
     } finally {
       saving = false;
+    }
+  }
+
+  // Ctrl+C without selected text: copy what the canvas shows, annotations included,
+  // without saving or closing.
+  async function copyImage() {
+    if (!capture || !ready || saving || draft || !canvas) return;
+    error = '';
+    try {
+      if (annotations.length === 0) await invoke('copy_capture', { id: capture.id });
+      else await invoke('copy_image', await encodeImage());
+      error = '편집한 이미지를 클립보드에 복사했어요.';
+    } catch (e) {
+      error = String(e);
     }
   }
 
@@ -576,39 +594,56 @@
     if (saving || discard?.open || e.isComposing || e.altKey) return;
     const shortcut = e.ctrlKey || e.metaKey;
     const key = e.code.startsWith('Key') ? e.code.slice(3).toLowerCase() : e.key.toLowerCase();
+    // The fixed keys below are the usual editing shortcuts. They are reserved in the settings.
     if (shortcut) {
-      if (key === 'c' && selection) {
-        if (!e.repeat) void textLayer?.copy();
-      } else if (key === 'z') {
-        if (e.shiftKey) redo();
-        else undo();
+      if (key === 'c') {
+        if (e.repeat) {
+          // Ignore key repeat.
+        } else if (selection) void textLayer?.copy();
+        else void copyImage();
       } else if (key === 'y') redo();
       else if (key === 's') void save(e.shiftKey);
       else if (key === '0') void changeZoom(100);
       else if (['+', '=', '-'].includes(key)) stepZoom(key === '-' ? -1 : 1);
-      else return;
+      else if (!runAction(e)) return;
       e.preventDefault();
       return;
     }
+    // Native behavior of a focused control wins; these checks use the literal key on purpose,
+    // so rebinding an action cannot override them.
     if (e.target instanceof HTMLSelectElement && [' ', 'ArrowLeft', 'ArrowRight', 'Enter'].includes(e.key)) return;
-    if (e.key === 'Escape' || e.key === ' ') {
+    if (e.key === 'Escape') {
       e.preventDefault();
       if (!e.repeat) requestClose();
     } else if (batch && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
       e.preventDefault();
       navigate(index + (e.key === 'ArrowLeft' ? -1 : 1));
-    } else if (e.key === 'Enter') {
-      if (e.target instanceof HTMLButtonElement && e.target.matches(':focus-visible') && !e.shiftKey) return;
-      e.preventDefault();
-      if (!e.repeat) void save(e.shiftKey);
-    } else if (!e.repeat && !draft) {
-      if (key === 'e') setEditing(textMode);
-      if (key === 't') void textLayer?.copy(true);
-      const next = tools.find(t => t.key.toLowerCase() === key);
+    } else if (e.key === 'Enter' && e.target instanceof HTMLButtonElement && e.target.matches(':focus-visible') && !e.shiftKey) {
+      return;
+    } else if (runAction(e)) e.preventDefault();
+  }
+
+  // Actions whose keys can be changed in the settings. Returns true when the event was used.
+  function runAction(e: KeyboardEvent): boolean {
+    if (matches(e, 'editor.undo')) undo();
+    else if (matches(e, 'editor.redo')) redo();
+    else if (matches(e, 'editor.close')) {
+      if (!e.repeat) requestClose();
+    } else if (matches(e, 'editor.saveCopy')) {
+      if (!e.repeat) void save(true);
+    } else if (matches(e, 'editor.save')) {
+      if (!e.repeat) void save(false);
+    } else if (e.repeat || draft) return false;
+    else if (matches(e, 'editor.edit')) setEditing(textMode);
+    else if (matches(e, 'editor.copyText')) void textLayer?.copy(true);
+    else {
+      const next = tools.find(t => matches(e, 'editor.' + t.id));
+      const swatch = swatches.find(s => matches(e, 'editor.' + s.id));
       if (next) chooseTool(next.id);
-      const swatch = swatches.find(s => s.key === key);
-      if (swatch) color = swatch.value;
+      else if (swatch) color = swatch.value;
+      else return false;
     }
+    return true;
   }
 
   onMount(() => {
@@ -629,13 +664,13 @@
   <header class="editor-toolbar" data-tauri-drag-region>
     <div class="editor-tool-group" role="group" aria-label="선택 및 주석 도구">
       <button class="editor-tool-btn" class:active={textMode} aria-pressed={textMode}
-        title="텍스트 선택 (E)" aria-label="텍스트 선택" onclick={() => setEditing(false)}>
+        title={'텍스트 선택 (' + keyLabel('editor.edit') + ')'} aria-label="텍스트 선택" onclick={() => setEditing(false)}>
         <TextCursor size={16} /><span>텍스트</span>
       </button>
       {#each tools as t}
         {@const active = !textMode && tool === t.id}
         <button class="editor-tool-btn" class:active aria-pressed={active}
-          aria-label={t.label} title={t.label + ' (' + t.key + ')'} onclick={() => chooseTool(t.id)}>
+          aria-label={t.label} title={t.label + ' (' + keyLabel('editor.' + t.id) + ')'} onclick={() => chooseTool(t.id)}>
           <t.icon size={16} /><span>{t.label}{t.id === 'number' ? ' ' + nextStepNumber : ''}</span>
         </button>
       {/each}
@@ -648,9 +683,9 @@
           class="editor-swatch"
           class:active={color === swatch.value}
           style:background={swatch.value}
-          aria-label={`${swatch.label} (${swatch.key})`}
+          aria-label={`${swatch.label} (${keyLabel('editor.' + swatch.id)})`}
           aria-pressed={color === swatch.value}
-          title={`${swatch.label} (${swatch.key})`}
+          title={`${swatch.label} (${keyLabel('editor.' + swatch.id)})`}
           onclick={() => (color = swatch.value)}
         ></button>
       {/each}
@@ -661,14 +696,14 @@
     <div class="editor-tool-group">
       <button
         class="icon"
-        title={`실행 취소 (${mod}Z)`}
+        title={`실행 취소 (${keyLabel('editor.undo')})`}
         aria-label="실행 취소"
         disabled={!annotations.length || saving}
         onclick={undo}><Undo2 size={15} /></button
       >
       <button
         class="icon"
-        title={`다시 실행 (${mod}Shift+Z)`}
+        title={`다시 실행 (${keyLabel('editor.redo')})`}
         aria-label="다시 실행"
         disabled={!undone.length || saving}
         onclick={redo}><Redo2 size={15} /></button
@@ -686,7 +721,7 @@
     <div class="window-actions">
       <button class="icon" aria-label="창 최대화 또는 복원" title="최대화 또는 복원"
         onclick={() => getCurrentWindow().toggleMaximize()}><Maximize2 size={15} /></button>
-      <button class="icon" aria-label="미리보기 닫기" title="닫기 (Esc)" disabled={saving}
+      <button class="icon" aria-label="미리보기 닫기" title={`닫기 (Esc, ${keyLabel('editor.close')})`} disabled={saving}
         onclick={() => requestClose()}><X size={16} /></button>
     </div>
   </header>
@@ -726,25 +761,6 @@
     </div>
   {/if}
 
-  {#if batch}
-    <nav class="batch-nav" aria-label="선택한 캡처">
-      <button class="icon" disabled={saving || !index} aria-label="이전 캡처" onclick={() => navigate(index - 1)}><ChevronLeft size={17} /></button>
-      <div class="batch-strip" bind:this={strip}>
-        {#each pages as page, i (page.item.id)}
-          {@const marked = (i === index ? annotations : page.marks).length > 0}
-          <button disabled={saving} aria-current={i === index ? 'true' : undefined}
-            title={page.item.name} aria-label={page.item.name + (marked ? ' 주석 있음' : '')}
-            onclick={() => navigate(i)}>
-            <Thumbnail id={page.item.id} />
-            {#if marked}<span class="marked"><Check size={12} /></span>{/if}
-          </button>
-        {/each}
-      </div>
-      <span aria-live="polite">{index + 1} / {pages.length}</span>
-      <button class="icon" disabled={saving || index === pages.length - 1} aria-label="다음 캡처" onclick={() => navigate(index + 1)}><ChevronRight size={17} /></button>
-    </nav>
-  {/if}
-
   <div class="capture-preview-footer">
     <div class="preview-zoom" role="group" aria-label="미리보기 배율">
       <button aria-label="축소" title="축소" disabled={zoom === zoomSteps[0]}
@@ -762,30 +778,43 @@
         onclick={() => stepZoom(1)}><Plus size={15} /></button>
     </div>
     {#if capture}<small>{capture.width} × {capture.height}</small>{/if}
-    <span class="preview-status" role="status" title={status || selection}
-      class:error={failed}>{status || selection}</span>
+    {#if batch}
+      <!-- Several captures: the status slot becomes a pager. -->
+      <div class="batch-pager" role="group" aria-label="선택한 캡처">
+        <button class="icon small" disabled={saving || !index} aria-label="이전 캡처" title="이전 캡처 (←)"
+          onclick={() => navigate(index - 1)}><ChevronLeft size={15} /></button>
+        <span aria-live="polite">{index + 1} / {pages.length}</span>
+        <button class="icon small" disabled={saving || index === pages.length - 1} aria-label="다음 캡처"
+          title="다음 캡처 (→)" onclick={() => navigate(index + 1)}><ChevronRight size={15} /></button>
+      </div>
+    {:else}
+      <span class="preview-status" role="status" title={status || selection}
+        class:error={failed}>{status || selection}</span>
+    {/if}
     <div class="editor-actions">
       <button class="quiet editor-copy-btn" class:selection-copy={selection}
         disabled={!textLayer || saving}
         title={selection ? `선택한 텍스트 복사 (${mod}C)` : hasMosaic
-          ? '모자이크로 가린 부분을 포함한 원본 텍스트 복사 (T)'
-          : '원본의 전체 텍스트 복사 (T)'}
+          ? `모자이크로 가린 부분을 포함한 원본 텍스트 복사 (${keyLabel('editor.copyText')})`
+          : `원본의 전체 텍스트 복사 (${keyLabel('editor.copyText')})`}
         onmousedown={(e) => e.preventDefault()} onclick={() => void textLayer?.copy()}>
         <ScanText size={15} />{selection ? '선택 복사' : hasMosaic ? '원본 글자 복사' : '텍스트 복사'}
       </button>
       {#if batch}
         <button class="primary" disabled={saving || loading || !!draft} onclick={saveBatch}
-          title="모두 사본으로 저장하고 최근 캡처에서 함께 선택 (Enter)">
+          title={`편집한 캡처는 사본으로 저장하고, ${pages.length}장을 파일로 복사해요. 붙여넣으면 모두 첨부돼요 (${keyLabel('editor.save')})`}>
           <CopyPlus size={14} />
-          {saving ? pages.filter(p => p.copy).length + '/' + pages.length + '장 저장 중' : '전체 사본 저장'}
+          {saving
+            ? pages.filter(p => p.copy).length + '/' + pages.filter(p => p.marks.length).length + '장 저장 중'
+            : pages.length + '장 복사'}
         </button>
       {:else}
         <button class="quiet editor-copy-btn" disabled={!ready || saving || !!draft}
-          title="사본으로 저장 및 복사 (Shift+Enter)" aria-label="사본 저장" onclick={() => void save(true)}>
+          title={`사본으로 저장 및 복사 (${keyLabel('editor.saveCopy')})`} aria-label="사본 저장" onclick={() => void save(true)}>
           <CopyPlus size={15} /><span>사본 저장</span>
         </button>
         <button class="primary" disabled={!ready || saving || !!draft}
-          title={annotations.length ? '덮어쓰기 저장 및 복사 (Enter)' : '이미지 복사 (Enter)'}
+          title={(annotations.length ? '덮어쓰기 저장 및 복사 (' : '이미지 복사 (') + keyLabel('editor.save') + ')'}
           onclick={() => void save(false)}>
           {#if annotations.length}<Check size={15} />{:else}<Copy size={15} />{/if}
           {saving ? '처리 중…' : annotations.length ? '저장 및 복사' : '이미지 복사'}

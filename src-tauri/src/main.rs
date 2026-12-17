@@ -489,15 +489,9 @@ fn run_ocr_for_capture(app: &AppHandle, id: i64) {
     }
 }
 
-fn preview_size(width: u32, height: u32) -> LogicalSize<u32> {
-    // Fit the full image inside 196 × 126 points while leaving room for the hover OCR/edit pills.
-    let scale = (196.0 / f64::from(width.max(1)))
-        .min(126.0 / f64::from(height.max(1)))
-        .min(1.0);
-    let w = (f64::from(width) * scale).round().max(168.0) as u32 + 6;
-    let h = (f64::from(height) * scale).round().max(68.0) as u32 + 6;
-    LogicalSize::new(w, h)
-}
+/// The toast keeps one size whatever the screenshot's aspect ratio; the image is
+/// letterboxed inside it. 196 × 126 points of image plus the 3-point frame.
+const TOAST_SIZE: LogicalSize<u32> = LogicalSize::new(202, 132);
 
 fn dismiss_toast(app: &AppHandle, expected_id: Option<i64>) -> Result<()> {
     let state = app.state::<Desktop>();
@@ -737,7 +731,7 @@ fn finish(app: &AppHandle, label: &str, token: u64, selection: Selection) -> Res
                 Toast {
                     id,
                     name,
-                    size: preview_size(shot.pixels.width(), shot.pixels.height()),
+                    size: TOAST_SIZE,
                     monitor,
                 },
             )?;
@@ -829,6 +823,55 @@ fn open_capture(state: State<Desktop>, id: i64) -> Ui<()> {
 async fn copy_capture(state: State<'_, Desktop>, id: i64) -> Ui<()> {
     let path = state.library.lock().path(id)?;
     Ok(copy_pixels(&state, &image::open(path)?.into_rgba8())?)
+}
+
+fn copy_files(state: &Desktop, paths: &[std::path::PathBuf]) -> Result<()> {
+    let mut holder = state.clipboard.lock();
+    if holder.is_none() {
+        *holder = Some(Clipboard::new()?);
+    }
+    holder
+        .as_mut()
+        .context("클립보드를 열 수 없습니다.")?
+        .set()
+        .file_list(paths)?;
+    Ok(())
+}
+
+/// Copies one image as pixels, or several as a file list. A clipboard holds a single bitmap,
+/// so files are what lets a paste attach every selected capture.
+#[tauri::command]
+async fn copy_captures(state: State<'_, Desktop>, ids: Vec<i64>) -> Ui<()> {
+    if ids.is_empty() {
+        return Err(anyhow!("복사할 캡처를 선택하세요.").into());
+    }
+    let paths = {
+        let library = state.library.lock();
+        ids.iter()
+            .map(|&id| library.path(id))
+            .collect::<Result<Vec<_>>>()?
+    };
+    if let [path] = paths.as_slice() {
+        return Ok(copy_pixels(&state, &image::open(path)?.into_rgba8())?);
+    }
+    Ok(copy_files(&state, &paths)?)
+}
+
+/// Copies the image the editor is showing, including unsaved annotations.
+#[tauri::command]
+async fn copy_image(app: AppHandle, request: tauri::ipc::Request<'_>) -> Ui<()> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err(anyhow!("이미지 데이터가 비어 있습니다.").into());
+    };
+    let png_bytes = bytes.to_vec();
+    tauri::async_runtime::spawn_blocking(move || -> Result<()> {
+        ensure!(!png_bytes.is_empty(), "이미지 데이터가 비어 있습니다.");
+        let image = image::load_from_memory_with_format(&png_bytes, image::ImageFormat::Png)
+            .context("편집한 이미지를 읽을 수 없습니다.")?;
+        copy_pixels(&app.state::<Desktop>(), &image.to_rgba8())
+    })
+    .await??;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1099,6 +1142,11 @@ async fn delete_captures(app: AppHandle, ids: Vec<i64>) -> Ui<()> {
         result
     };
     app.emit_to("main", "library-changed", ())?;
+    // The bottom-right toast may be showing a capture that was just removed.
+    let toast_id = app.state::<Desktop>().toast.lock().as_ref().map(|t| t.id);
+    if let Some(id) = toast_id.filter(|id| ids.contains(id)) {
+        dismiss_toast(&app, Some(id))?;
+    }
     if let Some(error) = result.errors.first() {
         return Err(anyhow!("휴지통으로 보내지 못한 캡처가 있어요. {error}").into());
     }
@@ -1124,26 +1172,55 @@ fn drag_files(w: WebviewWindow, ids: Vec<i64>) -> Ui<()> {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Preferences {
     keys: Keys,
+    /// JSON object of in-app shortcut overrides; the frontend owns its shape.
+    app_keys: String,
     warning: String,
     mac: bool,
 }
+const APP_KEYS_SETTING: &str = "app_keys";
+const APP_KEYS_LIMIT: usize = 16 * 1024;
+
 #[tauri::command]
 fn preferences(state: State<Desktop>) -> Preferences {
+    let app_keys = state
+        .library
+        .lock()
+        .setting(APP_KEYS_SETTING)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     let b = state.bindings.lock();
     Preferences {
         keys: b.keys.clone(),
+        app_keys,
         warning: b.warning.clone(),
         mac: cfg!(target_os = "macos"),
     }
 }
+
+/// `keys` are the OS-wide shortcuts. `app_keys` only affects keys read inside Captr's own
+/// windows and is never registered with the operating system.
 #[tauri::command]
-fn set_shortcuts(app: AppHandle, keys: Keys) -> Ui<()> {
+fn set_shortcuts(app: AppHandle, keys: Keys, app_keys: Option<String>) -> Ui<()> {
+    if let Some(value) = &app_keys {
+        if value.len() > APP_KEYS_LIMIT {
+            return Err(anyhow!("단축키 설정이 너무 큽니다.").into());
+        }
+    }
     shortcuts::configure(&app, keys.clone())?;
     let items = app.state::<TrayActions>();
     items.history.set_accelerator(Some(keys.history))?;
     items.capture.set_accelerator(Some(keys.capture))?;
+    if let Some(value) = app_keys {
+        app.state::<Desktop>()
+            .library
+            .lock()
+            .settings(&[(APP_KEYS_SETTING, &value)])?;
+        app.emit("app-shortcuts-changed", value)?;
+    }
     Ok(())
 }
 
@@ -1156,7 +1233,7 @@ fn tray(app: &AppHandle) -> Result<()> {
     use tauri::menu::{MenuBuilder, MenuItem};
     let (history_key, capture_key) = app.state::<Desktop>().bindings.lock().tray_shortcuts();
     let items = TrayActions {
-        history: MenuItem::with_id(app, "history", "SnapContext 열기", true, history_key)?,
+        history: MenuItem::with_id(app, "history", "Captr 열기", true, history_key)?,
         capture: MenuItem::with_id(app, "capture", "새 캡처", true, capture_key)?,
     };
     let menu = MenuBuilder::new(app)
@@ -1166,11 +1243,11 @@ fn tray(app: &AppHandle) -> Result<()> {
         .text("quit", "종료")
         .build()?;
     app.manage(items);
-    tauri::tray::TrayIconBuilder::with_id("snapcontext")
+    tauri::tray::TrayIconBuilder::with_id("captr")
         .icon(tauri::image::Image::from_bytes(include_bytes!(
             "../icons/32x32.png"
         ))?)
-        .tooltip("SnapContext")
+        .tooltip("Captr")
         .menu(&menu)
         .on_menu_event(|app, e| match e.id().as_ref() {
             "capture" => trigger_capture(app),
@@ -1217,7 +1294,10 @@ fn main() {
             let destination = paths.desktop_dir()?;
             #[cfg(not(target_os = "macos"))]
             let destination = pictures.join("Screenshots");
-            let lib = Library::open_at(pictures.join("SnapContext"), destination, &paths.app_local_data_dir()?)?;
+            // Existing library rows resolve archived and older captures relative to this folder.
+            let previous = pictures.join("SnapContext");
+            let library_dir = if previous.try_exists()? { previous } else { pictures.join("Captr") };
+            let lib = Library::open_at(library_dir, destination, &paths.app_local_data_dir()?)?;
             let defaults = Keys::defaults();
             let keys = Keys {
                 capture: lib.setting("capture_key")?.unwrap_or(defaults.capture),
@@ -1351,6 +1431,8 @@ fn main() {
             copy_selected_text,
             open_capture,
             copy_capture,
+            copy_image,
+            copy_captures,
             copy_capture_text,
             search_capture_texts,
             set_capture_kept,
@@ -1366,7 +1448,7 @@ fn main() {
             set_shortcuts
         ])
         .build(tauri::generate_context!())
-        .expect("SnapContext 실행 실패")
+        .expect("Captr 실행 실패")
         .run(|_app, _event| {
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = _event {
