@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.0](https://github.com/acee90/snap-context/compare/v0.2.0...v0.3.0) (2026-12-17)
+
+
+### Features
+
+* customizable shortcuts, multi-capture copy and a simpler preview ([eb00f6c](https://github.com/acee90/snap-context/commit/eb00f6c58e5bd8c24304f0c3808db3e943bcc18a)), closes [#18](https://github.com/acee90/snap-context/issues/18)
+* unify capture preview and annotation with a compact history grid ([e10fe53](https://github.com/acee90/snap-context/commit/e10fe53dd23848764c1b3f10be510bf65034984d)), closes [#11](https://github.com/acee90/snap-context/issues/11)
+
 ## [0.2.0](https://github.com/acee90/snap-context/compare/v0.1.0...v0.2.0) (2026-12-15)
 
 
