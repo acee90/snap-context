@@ -480,13 +480,6 @@ fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn contains_all_terms(haystack: &str, terms: &[&str]) -> bool {
-    let lower = haystack.to_lowercase();
-    terms
-        .iter()
-        .all(|term| lower.contains(&term.to_lowercase()))
-}
-
 const CHOSEONG: [char; 19] = [
     'ㄱ', 'ㄲ', 'ㄴ', 'ㄷ', 'ㄸ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅃ', 'ㅅ', 'ㅆ', 'ㅇ', 'ㅈ', 'ㅉ', 'ㅊ', 'ㅋ',
     'ㅌ', 'ㅍ', 'ㅎ',
@@ -522,50 +515,174 @@ fn split_consonant_clusters(term: &str) -> String {
     out
 }
 
+/// Words that describe the act of searching rather than the capture itself.
+const FILLER_WORDS: &[&str] = &[
+    "저번에", "전에", "예전에", "아까", "본", "봤던", "봤었던", "찍은", "찍었던", "캡처", "캡처한",
+    "캡처했던", "있는", "있던", "나온", "나오는", "나왔던", "관련", "관련된", "그", "그거", "화면",
+    "사진", "이미지", "찾아줘", "보여줘",
+];
+
+const PARTICLES: &[&str] = &[
+    "에서", "으로", "이랑", "하고", "의", "을", "를", "이", "가", "은", "는", "에", "로", "와", "과",
+    "랑", "도",
+];
+
+/// Names that are written differently in captures than they are typed.
+const ALIASES: &[&[&str]] = &[
+    &["에러", "오류", "error"],
+    &["피그마", "figma"],
+    &["크롬", "chrome"],
+    &["사파리", "safari"],
+    &["슬랙", "slack"],
+    &["노션", "notion"],
+    &["엑셀", "excel"],
+    &["파워포인트", "powerpoint"],
+    &["유튜브", "youtube"],
+    &["깃허브", "github"],
+    &["지메일", "gmail"],
+    &["디스코드", "discord"],
+    &["텔레그램", "telegram"],
+    &["카톡", "카카오톡", "kakaotalk"],
+    &["인스타", "인스타그램", "instagram"],
+];
+
+fn strip_particle(word: &str) -> Option<&str> {
+    PARTICLES
+        .iter()
+        .find_map(|particle| word.strip_suffix(particle))
+        .filter(|stem| stem.chars().count() >= 2)
+}
+
+/// SQLite date modifiers for the start and end of a relative period, in local time.
+fn period_modifiers(word: &str) -> Option<[&'static str; 2]> {
+    // "-6 days, weekday 1" is this week's Monday.
+    Some(match word {
+        "오늘" => ["+0 days", "+1 days"],
+        "어제" => ["-1 days", "+0 days"],
+        "그제" | "그저께" | "엊그제" => ["-2 days", "-1 days"],
+        "이번주" => ["-6 days,weekday 1", "-6 days,weekday 1,+7 days"],
+        "지난주" | "저번주" => ["-6 days,weekday 1,-7 days", "-6 days,weekday 1"],
+        "이번달" => ["start of month", "start of month,+1 month"],
+        "지난달" | "저번달" => ["start of month,-1 month", "start of month"],
+        _ => return None,
+    })
+}
+
+/// Lowercased text, with characters split out only when a term matches by initial consonant.
+struct Haystack {
+    lower: String,
+    chars: Vec<char>,
+    is_body: bool,
+}
+
+impl Haystack {
+    fn new(text: &str, is_body: bool, split: bool) -> Self {
+        let lower = text.to_lowercase();
+        let chars = if split { lower.chars().collect() } else { Vec::new() };
+        Self { lower, chars, is_body }
+    }
+}
+
 /// A search term in which a lone consonant also matches any syllable starting with it.
-struct ChoseongTerm {
+struct Needle {
     raw: String,
     pattern: Vec<char>,
+    has_consonant: bool,
     only_consonants: bool,
 }
 
-impl ChoseongTerm {
+impl Needle {
     fn new(term: &str) -> Self {
-        let pattern: Vec<char> = split_consonant_clusters(term).chars().collect();
+        let raw = term.to_lowercase();
+        let pattern: Vec<char> = split_consonant_clusters(&raw).chars().collect();
         Self {
-            raw: term.to_lowercase(),
+            has_consonant: pattern.iter().any(|ch| CHOSEONG.contains(ch)),
             only_consonants: pattern.iter().all(|ch| CHOSEONG.contains(ch)),
+            raw,
             pattern,
         }
     }
 
-    fn has_consonant(&self) -> bool {
-        self.pattern.iter().any(|ch| CHOSEONG.contains(ch))
-    }
-
     /// Returns the matched text. Long body text contains almost every short run of initials,
     /// so there a consonant-only term needs two letters and has to match from a word start.
-    fn find(&self, text: &str, is_body: bool) -> Option<String> {
-        if text.to_lowercase().contains(&self.raw) {
+    fn find(&self, text: &Haystack) -> Option<String> {
+        if text.lower.contains(&self.raw) {
             return Some(self.raw.clone());
         }
-        let word_start_only = is_body && self.only_consonants;
-        if !self.has_consonant() || (word_start_only && self.pattern.len() < 2) {
+        let word_start_only = text.is_body && self.only_consonants;
+        if !self.has_consonant || (word_start_only && self.pattern.len() < 2) {
             return None;
         }
-        let chars: Vec<char> = text.chars().collect();
-        chars
+        text.chars
             .windows(self.pattern.len())
             .enumerate()
             .find(|(start, window)| {
-                (!word_start_only || *start == 0 || !is_hangul_syllable(chars[start - 1]))
-                    && window.iter().zip(&self.pattern).all(|(&ch, &want)| {
-                        initial_consonant(ch) == Some(want)
-                            || ch.to_lowercase().eq(want.to_lowercase())
-                    })
+                window.iter().zip(&self.pattern).all(|(&ch, &want)| {
+                    ch == want || initial_consonant(ch) == Some(want)
+                }) && (!word_start_only
+                    || *start == 0
+                    || !is_hangul_syllable(text.chars[start - 1]))
             })
             .map(|(_, window)| window.iter().collect())
     }
+}
+
+/// One word of the query with its interchangeable spellings.
+struct SearchTerm(Vec<Needle>);
+
+impl SearchTerm {
+    fn new(word: &str) -> Self {
+        let mut spellings = vec![word.to_lowercase()];
+        spellings.extend(strip_particle(word).map(str::to_lowercase));
+        if let Some(group) = ALIASES
+            .iter()
+            .find(|group| spellings.iter().any(|word| group.contains(&word.as_str())))
+        {
+            spellings.extend(group.iter().map(|word| word.to_string()));
+        }
+        Self(spellings.iter().map(|word| Needle::new(word)).collect())
+    }
+
+    fn find(&self, text: &Haystack) -> Option<String> {
+        self.0.iter().find_map(|needle| needle.find(text))
+    }
+
+    /// The trigram index only answers literal terms of three or more characters.
+    fn indexed(&self) -> Option<&str> {
+        match self.0.as_slice() {
+            [only] if !only.has_consonant && only.raw.chars().count() >= 3 => Some(&only.raw),
+            _ => None,
+        }
+    }
+}
+
+/// Splits a query into the terms to look for and the relative period it mentions.
+fn parse_query(query: &str) -> (Vec<SearchTerm>, Option<String>) {
+    let mut words = query.split_whitespace().peekable();
+    let mut terms = Vec::new();
+    let mut period = None;
+    while let Some(word) = words.next() {
+        if matches!(word, "이번" | "지난" | "저번") {
+            let joined = words.peek().map(|next| format!("{word}{next}")).unwrap_or_default();
+            let joined = strip_particle(&joined).unwrap_or(&joined);
+            if period_modifiers(joined).is_some() {
+                period = Some(joined.to_string());
+                words.next();
+                continue;
+            }
+        }
+        let stem = strip_particle(word).unwrap_or(word);
+        if period_modifiers(stem).is_some() {
+            period = Some(stem.to_string());
+        } else if !FILLER_WORDS.contains(&word) {
+            terms.push(SearchTerm::new(word));
+        }
+    }
+    if terms.is_empty() && period.is_none() {
+        terms = query.split_whitespace().map(SearchTerm::new).collect();
+    }
+    terms.truncate(8);
+    (terms, period)
 }
 
 fn make_ocr_snippet(text: &str, terms: &[&str]) -> String {
@@ -904,93 +1021,127 @@ impl Library {
         Ok(ids)
     }
 
+    /// Searches names, apps and body text. Values are body snippets, empty when only the name,
+    /// app or date matched.
     pub fn search_ocr(&self, query: &str) -> Result<HashMap<i64, String>> {
-        let terms: Vec<&str> = query
-            .split_whitespace()
-            .filter(|t| !t.is_empty())
-            .take(8)
-            .collect();
-        if terms.is_empty() {
-            return Ok(HashMap::new());
-        }
-        let choseong_terms: Vec<ChoseongTerm> =
-            terms.iter().map(|term| ChoseongTerm::new(term)).collect();
-        if choseong_terms.iter().any(ChoseongTerm::has_consonant) {
-            return self.search_choseong(&choseong_terms);
-        }
+        self.search_at(query, now())
+    }
 
-        let trigram_terms: Vec<&str> = terms
-            .iter()
-            .copied()
-            .filter(|t| t.chars().count() >= 3)
-            .collect();
+    fn search_at(&self, query: &str, timestamp: i64) -> Result<HashMap<i64, String>> {
+        let (mut terms, period) = parse_query(query);
+        if let Some(word) = period {
+            let range = self.period_range(&word, timestamp)?;
+            let mut matches = self.scan(&terms, range, false)?;
+            // The word may also be part of the captured text rather than a date.
+            if matches.is_empty() || terms.is_empty() {
+                terms.push(SearchTerm::new(&word));
+                for (id, snippet) in self.scan(&terms, None, true)? {
+                    matches.insert(id, snippet);
+                }
+            }
+            return Ok(matches);
+        }
+        match terms.as_slice() {
+            [] => Ok(HashMap::new()),
+            [term] => match term.indexed() {
+                Some(word) => self.search_index(word),
+                None => self.scan(&terms, None, false),
+            },
+            _ => self.scan(&terms, None, false),
+        }
+    }
 
-        let candidates: Vec<(i64, String)> = if !trigram_terms.is_empty() {
-            let fts_query = trigram_terms
-                .iter()
-                .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
-                .collect::<Vec<_>>()
-                .join(" ");
-            let mut stmt = self.db.prepare(
-                "SELECT c.id, c.ocr_text
-                 FROM captures_fts f
-                 JOIN captures c ON c.id = f.rowid
-                 WHERE captures_fts MATCH ?1 AND c.pending != 'save'",
-            )?;
-            let rows = stmt
-                .query_map([fts_query], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows
-        } else {
-            let mut stmt = self.db.prepare(
-                "SELECT id, ocr_text FROM captures WHERE pending != 'save' AND ocr_text != ''",
-            )?;
-            let rows = stmt
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows
+    fn period_range(&self, word: &str, timestamp: i64) -> Result<Option<(i64, i64)>> {
+        let Some(modifiers) = period_modifiers(word) else {
+            return Ok(None);
         };
+        let resolve = |modifiers: &str| -> Result<i64> {
+            let modifiers: String = modifiers.split(',').map(|part| format!("'{part}',")).collect();
+            Ok(self.db.query_row(
+                &format!(
+                    "SELECT CAST(strftime('%s', ?1, 'unixepoch', 'localtime', 'start of day',
+                     {modifiers} 'utc') AS INTEGER)"
+                ),
+                [timestamp],
+                |row| row.get(0),
+            )?)
+        };
+        Ok(Some((resolve(modifiers[0])?, resolve(modifiers[1])?)))
+    }
 
+    fn search_index(&self, word: &str) -> Result<HashMap<i64, String>> {
+        let mut stmt = self.db.prepare(
+            "SELECT c.id, c.ocr_text
+             FROM captures_fts f
+             JOIN captures c ON c.id = f.rowid
+             WHERE captures_fts MATCH ?1 AND c.pending != 'save'",
+        )?;
+        let mut rows = stmt.query([format!("\"{}\"", word.replace('"', "\"\""))])?;
         let mut matches = HashMap::new();
-        for (id, ocr_text) in candidates {
-            if contains_all_terms(&ocr_text, &terms) {
-                matches.insert(id, make_ocr_snippet(&ocr_text, &terms));
+        while let Some(row) = rows.next()? {
+            let text: String = row.get(1)?;
+            if text.to_lowercase().contains(word) {
+                matches.insert(row.get(0)?, make_ocr_snippet(&text, &[word]));
             }
         }
         Ok(matches)
     }
 
-    /// Matches every term against the name, app or body text. The snippet is empty when the
-    /// body text did not match.
-    fn search_choseong(&self, terms: &[ChoseongTerm]) -> Result<HashMap<i64, String>> {
-        let mut stmt = self
-            .db
-            .prepare("SELECT id, name, app, ocr_text FROM captures WHERE pending != 'save'")?;
-        let mut rows = stmt.query([])?;
-        let mut matches = HashMap::new();
+    /// Keeps only the captures that match the most terms, and at least half of them, or all of
+    /// them when `strict`. Rows are read one at a time so memory use does not grow with the
+    /// library.
+    fn scan(
+        &self,
+        terms: &[SearchTerm],
+        range: Option<(i64, i64)>,
+        strict: bool,
+    ) -> Result<HashMap<i64, String>> {
+        let split = terms.iter().any(|term| term.0.iter().any(|needle| needle.has_consonant));
+        let (start, end) = range.unwrap_or((i64::MIN, i64::MAX));
+        let mut best = if strict { terms.len() } else { terms.len().div_ceil(2) };
+        let mut found = Vec::new();
+        let mut stmt = self.db.prepare(
+            "SELECT id, name, app, ocr_text FROM captures
+             WHERE pending != 'save' AND created_at >= ?1 AND created_at < ?2",
+        )?;
+        let mut rows = stmt.query([start, end])?;
         while let Some(row) = rows.next()? {
-            let name: String = row.get(1)?;
-            let app: String = row.get(2)?;
-            let body: String = row.get(3)?;
-            let stem = name.strip_suffix(".png").unwrap_or(&name);
+            let name = row.get_ref(1)?.as_str()?;
+            let texts = [
+                Haystack::new(row.get_ref(3)?.as_str()?, true, split),
+                Haystack::new(name.strip_suffix(".png").unwrap_or(name), false, split),
+                Haystack::new(row.get_ref(2)?.as_str()?, false, split),
+            ];
+            let mut count = 0;
             let mut body_hits = Vec::new();
-            let matched = terms.iter().all(|term| {
-                let body_hit = term.find(&body, true);
-                let found = body_hit.is_some()
-                    || term.find(stem, false).is_some()
-                    || term.find(&app, false).is_some();
+            for term in terms {
+                let body_hit = term.find(&texts[0]);
+                if body_hit.is_some() || texts[1..].iter().any(|text| term.find(text).is_some()) {
+                    count += 1;
+                }
                 body_hits.extend(body_hit);
-                found
-            });
-            if matched {
-                let snippet = if body_hits.is_empty() {
-                    String::new()
-                } else {
-                    let hits: Vec<&str> = body_hits.iter().map(String::as_str).collect();
-                    make_ocr_snippet(&body, &hits)
-                };
-                matches.insert(row.get(0)?, snippet);
             }
+            if count > best {
+                best = count;
+                found.clear();
+            }
+            if count == best {
+                found.push((row.get::<_, i64>(0)?, body_hits));
+            }
+        }
+
+        let mut body = self.db.prepare("SELECT ocr_text FROM captures WHERE id = ?1")?;
+        let mut matches = HashMap::with_capacity(found.len());
+        for (id, hits) in found {
+            let snippet = if hits.is_empty() {
+                String::new()
+            } else {
+                let hits: Vec<&str> = hits.iter().map(String::as_str).collect();
+                body.query_row([id], |row| {
+                    Ok(make_ocr_snippet(row.get_ref(0)?.as_str()?, &hits))
+                })?
+            };
+            matches.insert(id, snippet);
         }
         Ok(matches)
     }
@@ -1969,7 +2120,8 @@ mod tests {
         let hits_mixed = lib.search_ocr("결제 40,000원").unwrap();
         assert_eq!(hits_mixed.len(), 1);
         assert!(hits_mixed.contains_key(&id2));
-        assert!(lib.search_ocr("결제 999").unwrap().is_empty());
+        // With no capture matching both terms, the best partial match is shown.
+        assert_eq!(lib.search_ocr("결제 999").unwrap().len(), 1);
 
         // Unicode snippet extraction (including Turkish İ expansion before the match) stays centered and never panics.
         let long_text = format!(
@@ -2010,7 +2162,7 @@ mod tests {
         assert_eq!(ids("apiㅋ"), [body]);
         // An IME turns ㄱ + ㅅ into ㄳ.
         assert_eq!(ids("ㄳ"), [body]);
-        assert!(ids("ㅌㅅ ㅎㅂ").is_empty());
+        assert!(ids("ㅌㅅ ㅎㅂ ㅍㅍ").is_empty());
 
         // Names and apps match anywhere, even with one consonant, and have no snippet.
         assert_eq!(ids("ㅋㅇㅌ"), [named]);
@@ -2019,17 +2171,77 @@ mod tests {
         assert_eq!(lib.search_ocr("ㅋㅇㅌ").unwrap()[&named], "");
 
         // Body text ignores single consonants and matches inside a word.
-        assert!(ids("ㅌ ㄱㅈ").is_empty());
+        assert!(!ids("ㅌ").contains(&body));
         assert!(ids("ㅅㅎㄴㄷ").is_empty());
     }
 
     #[test]
     fn choseong_terms_keep_literal_jamo_matches() {
-        assert!(ChoseongTerm::new("ㅋㅋ").find("아 그래ㅋㅋ", true).is_some());
-        assert!(ChoseongTerm::new("ㄳ").find("네 ㄳ", true).is_some());
-        assert!(ChoseongTerm::new("ㄱ").find("까치", false).is_none());
-        assert!(ChoseongTerm::new("ㅎ").find("힣", false).is_some());
-        assert!(!ChoseongTerm::new("ㅏ결제").has_consonant());
+        let hit = |term: &str, text: &str, is_body| {
+            Needle::new(term).find(&Haystack::new(text, is_body, true)).is_some()
+        };
+        assert!(hit("ㅋㅋ", "아 그래ㅋㅋ", true));
+        assert!(hit("ㄳ", "네 ㄳ", true));
+        assert!(!hit("ㄱ", "까치", false));
+        assert!(hit("ㅎ", "힣", false));
+        assert!(!Needle::new("ㅏ결제").has_consonant);
+    }
+
+    #[test]
+    fn natural_language_search_drops_filler_and_keeps_best_matches() {
+        let dir = tempdir().unwrap();
+        let mut lib = library(&dir);
+        // Local 2026-12-23 12:00, a Wednesday.
+        let noon: i64 = lib
+            .db
+            .query_row(
+                "SELECT CAST(strftime('%s','2026-12-23 12:00','utc') AS INTEGER)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        const DAY: i64 = 86_400;
+        let mut add = |days: i64, name: &str, text: &str| {
+            let id = save(&mut lib, noon - days * DAY);
+            lib.rename(id, name).unwrap();
+            let digest = lib.ocr_target(id).unwrap().1;
+            lib.set_ocr_result(id, &digest, "done", text).unwrap();
+            id
+        };
+        let failed = add(8, "토스 결제", "결제 오류가 발생했습니다");
+        let pricing = add(3, "요금제 비교", "다크모드 가격표 9,900원");
+        let sent = add(1, "토스 송금", "송금 완료");
+        let notes = add(0, "회의록 Figma", "가격 인상, 어제 논의한 배포");
+        let november = add(30, "영수증", "주차 영수증");
+        let ids = |query: &str| {
+            let mut ids: Vec<i64> = lib.search_at(query, noon).unwrap().into_keys().collect();
+            ids.sort();
+            ids
+        };
+
+        assert_eq!(ids("저번에 본 다크모드 가격표"), [pricing]);
+        assert_eq!(ids("토스 결제 에러 화면"), [failed]);
+        assert_eq!(ids("회의록에서 본 가격"), [notes]);
+        assert_eq!(ids("피그마 가격"), [notes]);
+        assert_eq!(ids("토스 ㅅㄱ"), [sent]);
+        // One of three terms is too weak a match.
+        assert!(ids("토스 환불 규정").is_empty());
+
+        // Periods filter by capture time.
+        assert_eq!(ids("어제 찍은 토스"), [sent]);
+        assert_eq!(ids("지난주에 본 결제"), [failed]);
+        assert_eq!(ids("지난 주 토스"), [failed]);
+        assert_eq!(ids("이번주 토스"), [sent]);
+        assert_eq!(ids("지난달 영수증"), [november]);
+        assert!(ids("어제 영수증").is_empty());
+        // A period alone lists that period and text containing the word.
+        assert_eq!(ids("어제"), [sent, notes]);
+        assert_eq!(ids("그저께"), Vec::<i64>::new());
+        assert_eq!(ids("어제 배포"), [notes]);
+
+        // Filler words are searched literally when nothing else is left.
+        assert!(ids("화면").is_empty());
+        assert!(ids("  ").is_empty());
     }
 
     #[test]
