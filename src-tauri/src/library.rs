@@ -487,6 +487,87 @@ fn contains_all_terms(haystack: &str, terms: &[&str]) -> bool {
         .all(|term| lower.contains(&term.to_lowercase()))
 }
 
+const CHOSEONG: [char; 19] = [
+    'ㄱ', 'ㄲ', 'ㄴ', 'ㄷ', 'ㄸ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅃ', 'ㅅ', 'ㅆ', 'ㅇ', 'ㅈ', 'ㅉ', 'ㅊ', 'ㅋ',
+    'ㅌ', 'ㅍ', 'ㅎ',
+];
+
+fn is_hangul_syllable(ch: char) -> bool {
+    ('가'..='힣').contains(&ch)
+}
+
+fn initial_consonant(ch: char) -> Option<char> {
+    is_hangul_syllable(ch).then(|| CHOSEONG[(ch as usize - '가' as usize) / 588])
+}
+
+/// Korean IMEs merge some consecutive consonants (ㄱ + ㅅ becomes ㄳ), so split them back.
+fn split_consonant_clusters(term: &str) -> String {
+    let mut out = String::with_capacity(term.len());
+    for ch in term.chars() {
+        match ch {
+            'ㄳ' => out.push_str("ㄱㅅ"),
+            'ㄵ' => out.push_str("ㄴㅈ"),
+            'ㄶ' => out.push_str("ㄴㅎ"),
+            'ㄺ' => out.push_str("ㄹㄱ"),
+            'ㄻ' => out.push_str("ㄹㅁ"),
+            'ㄼ' => out.push_str("ㄹㅂ"),
+            'ㄽ' => out.push_str("ㄹㅅ"),
+            'ㄾ' => out.push_str("ㄹㅌ"),
+            'ㄿ' => out.push_str("ㄹㅍ"),
+            'ㅀ' => out.push_str("ㄹㅎ"),
+            'ㅄ' => out.push_str("ㅂㅅ"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// A search term in which a lone consonant also matches any syllable starting with it.
+struct ChoseongTerm {
+    raw: String,
+    pattern: Vec<char>,
+    only_consonants: bool,
+}
+
+impl ChoseongTerm {
+    fn new(term: &str) -> Self {
+        let pattern: Vec<char> = split_consonant_clusters(term).chars().collect();
+        Self {
+            raw: term.to_lowercase(),
+            only_consonants: pattern.iter().all(|ch| CHOSEONG.contains(ch)),
+            pattern,
+        }
+    }
+
+    fn has_consonant(&self) -> bool {
+        self.pattern.iter().any(|ch| CHOSEONG.contains(ch))
+    }
+
+    /// Returns the matched text. Long body text contains almost every short run of initials,
+    /// so there a consonant-only term needs two letters and has to match from a word start.
+    fn find(&self, text: &str, is_body: bool) -> Option<String> {
+        if text.to_lowercase().contains(&self.raw) {
+            return Some(self.raw.clone());
+        }
+        let word_start_only = is_body && self.only_consonants;
+        if !self.has_consonant() || (word_start_only && self.pattern.len() < 2) {
+            return None;
+        }
+        let chars: Vec<char> = text.chars().collect();
+        chars
+            .windows(self.pattern.len())
+            .enumerate()
+            .find(|(start, window)| {
+                (!word_start_only || *start == 0 || !is_hangul_syllable(chars[start - 1]))
+                    && window.iter().zip(&self.pattern).all(|(&ch, &want)| {
+                        initial_consonant(ch) == Some(want)
+                            || ch.to_lowercase().eq(want.to_lowercase())
+                    })
+            })
+            .map(|(_, window)| window.iter().collect())
+    }
+}
+
 fn make_ocr_snippet(text: &str, terms: &[&str]) -> String {
     let collapsed = collapse_whitespace(text);
     let chars: Vec<char> = collapsed.chars().collect();
@@ -832,6 +913,11 @@ impl Library {
         if terms.is_empty() {
             return Ok(HashMap::new());
         }
+        let choseong_terms: Vec<ChoseongTerm> =
+            terms.iter().map(|term| ChoseongTerm::new(term)).collect();
+        if choseong_terms.iter().any(ChoseongTerm::has_consonant) {
+            return self.search_choseong(&choseong_terms);
+        }
 
         let trigram_terms: Vec<&str> = terms
             .iter()
@@ -869,6 +955,41 @@ impl Library {
         for (id, ocr_text) in candidates {
             if contains_all_terms(&ocr_text, &terms) {
                 matches.insert(id, make_ocr_snippet(&ocr_text, &terms));
+            }
+        }
+        Ok(matches)
+    }
+
+    /// Matches every term against the name, app or body text. The snippet is empty when the
+    /// body text did not match.
+    fn search_choseong(&self, terms: &[ChoseongTerm]) -> Result<HashMap<i64, String>> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT id, name, app, ocr_text FROM captures WHERE pending != 'save'")?;
+        let mut rows = stmt.query([])?;
+        let mut matches = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(1)?;
+            let app: String = row.get(2)?;
+            let body: String = row.get(3)?;
+            let stem = name.strip_suffix(".png").unwrap_or(&name);
+            let mut body_hits = Vec::new();
+            let matched = terms.iter().all(|term| {
+                let body_hit = term.find(&body, true);
+                let found = body_hit.is_some()
+                    || term.find(stem, false).is_some()
+                    || term.find(&app, false).is_some();
+                body_hits.extend(body_hit);
+                found
+            });
+            if matched {
+                let snippet = if body_hits.is_empty() {
+                    String::new()
+                } else {
+                    let hits: Vec<&str> = body_hits.iter().map(String::as_str).collect();
+                    make_ocr_snippet(&body, &hits)
+                };
+                matches.insert(row.get(0)?, snippet);
             }
         }
         Ok(matches)
@@ -1860,6 +1981,55 @@ mod tests {
         assert!(snippet.contains("İstanbul 쿠폰 테스트"));
         assert!(snippet.starts_with('…'));
         assert!(snippet.ends_with('…'));
+    }
+
+    #[test]
+    fn choseong_search_matches_name_app_and_body() {
+        let dir = tempdir().unwrap();
+        let mut lib = library(&dir);
+        let body = save(&mut lib, 10);
+        let named = save(&mut lib, 20);
+        let digest = lib.ocr_target(body).unwrap().1;
+        lib.set_ocr_result(body, &digest, "done", "토스 앱\n결제 오류 40,000원 감사합니다 API키")
+            .unwrap();
+        lib.rename(named, "카카오톡 대화").unwrap();
+        lib.db
+            .execute("UPDATE captures SET app='슬랙' WHERE id=?1", [named])
+            .unwrap();
+        let ids = |query: &str| {
+            let mut ids: Vec<i64> = lib.search_ocr(query).unwrap().into_keys().collect();
+            ids.sort();
+            ids
+        };
+
+        assert_eq!(ids("ㅌㅅ ㄱㅈ"), [body]);
+        assert!(lib.search_ocr("ㅌㅅ ㄱㅈ").unwrap()[&body].contains("토스 앱 결제"));
+        assert_eq!(ids("토스 ㄱㅈ"), [body]);
+        assert_eq!(ids("결ㅈ"), [body]);
+        assert_eq!(ids("40, ㄱㅈ"), [body]);
+        assert_eq!(ids("apiㅋ"), [body]);
+        // An IME turns ㄱ + ㅅ into ㄳ.
+        assert_eq!(ids("ㄳ"), [body]);
+        assert!(ids("ㅌㅅ ㅎㅂ").is_empty());
+
+        // Names and apps match anywhere, even with one consonant, and have no snippet.
+        assert_eq!(ids("ㅋㅇㅌ"), [named]);
+        assert_eq!(ids("ㅅㄹ ㄷㅎ"), [named]);
+        assert_eq!(ids("ㄷ"), [named]);
+        assert_eq!(lib.search_ocr("ㅋㅇㅌ").unwrap()[&named], "");
+
+        // Body text ignores single consonants and matches inside a word.
+        assert!(ids("ㅌ ㄱㅈ").is_empty());
+        assert!(ids("ㅅㅎㄴㄷ").is_empty());
+    }
+
+    #[test]
+    fn choseong_terms_keep_literal_jamo_matches() {
+        assert!(ChoseongTerm::new("ㅋㅋ").find("아 그래ㅋㅋ", true).is_some());
+        assert!(ChoseongTerm::new("ㄳ").find("네 ㄳ", true).is_some());
+        assert!(ChoseongTerm::new("ㄱ").find("까치", false).is_none());
+        assert!(ChoseongTerm::new("ㅎ").find("힣", false).is_some());
+        assert!(!ChoseongTerm::new("ㅏ결제").has_consonant());
     }
 
     #[test]
