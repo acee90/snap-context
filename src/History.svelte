@@ -767,7 +767,7 @@
           type="search"
           aria-label="캡처 검색"
           placeholder="캡처 검색"
-          title="파일명, 앱, 날짜, 본문 텍스트 검색 · 초성 가능 (/)"
+          title="파일명, 앱, 날짜, 본문 텍스트 검색 · 초성이나 문장으로도 가능 (/)"
           bind:value={query}
           oninput={() => {
             clearSelection();
