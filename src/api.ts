@@ -26,6 +26,19 @@ export interface Preferences {
   warning: string;
   mac: boolean;
 }
+export interface TaggingStatus {
+  connected: boolean;
+  enabled: boolean;
+  connecting: boolean;
+  model: string;
+  models: { id: string; label: string }[];
+  /** Comma-separated app names. */
+  excluded: string;
+  paused: string | null;
+  queued: number;
+  tagged: number;
+  untagged: number;
+}
 export type Mode = 'region' | 'window' | 'screen' | 'freeform';
 export interface Point {
   x: number;

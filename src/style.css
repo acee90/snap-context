@@ -782,8 +782,63 @@ footer > span {
   color: var(--muted);
   border-bottom: 1px solid var(--line);
 }
-.settings-group:first-of-type {
+.intro + .settings-group {
   margin-top: 4px;
+}
+.settings-section {
+  margin-top: 26px;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.tagging {
+  font-size: 12px;
+  line-height: 1.55;
+}
+.tagging > p {
+  margin: 6px 0 0;
+}
+.tagging-facts {
+  margin: 12px 0;
+  padding-left: 17px;
+}
+.tagging-facts li + li {
+  margin-top: 4px;
+}
+.tagging-check,
+.tagging-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tagging-actions {
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.tagging-actions > span,
+.tagging-actions > p {
+  flex: 1 1 200px;
+  margin: 0;
+}
+.tagging select,
+.tagging input[type='text'] {
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font-size: 12px;
+}
+.tagging input[type='text'] {
+  flex: 0 1 230px;
+}
+.tagging input[type='checkbox'] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
 }
 .key-cell {
   display: flex;
