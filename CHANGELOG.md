@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.2](https://github.com/acee90/snap-context/compare/v0.3.1...v0.3.2) (2026-12-24)
+
+
+### Features
+
+* 자동 태깅 설정에 태그 문제 신고 링크 추가 ([#29](https://github.com/acee90/snap-context/issues/29)) ([44b1364](https://github.com/acee90/snap-context/commit/44b136435683c6459828cc0a8d06a17eb7e1b857))
+
 ## [0.3.1](https://github.com/acee90/snap-context/compare/v0.3.0...v0.3.1) (2026-12-24)
 
 
