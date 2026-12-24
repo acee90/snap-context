@@ -251,11 +251,13 @@ fn show_history(app: &AppHandle, monitor: &tauri::Monitor, capture_id: Option<i6
     dismiss_toast(app, None)?;
     hide_preview(app)?;
     let w = window(app, "main")?;
+    // Opening the library starts at the newest capture; an open one keeps its selection.
+    let latest = capture_id.is_none() && !w.is_visible()?;
     corner(&w, monitor)?;
     present_on_desktop(&w)?;
     corner(&w, monitor)?;
     w.set_focus()?;
-    app.emit_to("main", "show-history", capture_id)?;
+    app.emit_to("main", "show-history", (capture_id, latest))?;
     Ok(())
 }
 
@@ -860,18 +862,25 @@ async fn copy_captures(state: State<'_, Desktop>, ids: Vec<i64>) -> Ui<()> {
     Ok(copy_files(&state, &paths)?)
 }
 
-/// Copies the image the editor is showing, including unsaved annotations.
+/// Copies the image the editor is showing, including unsaved annotations. The body is RGBA pixels.
 #[tauri::command]
 async fn copy_image(app: AppHandle, request: tauri::ipc::Request<'_>) -> Ui<()> {
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err(anyhow!("이미지 데이터가 비어 있습니다.").into());
     };
-    let png_bytes = bytes.to_vec();
+    let size = |name: &str| -> Result<u32> {
+        Ok(request.headers().get(name).context("이미지 크기가 없습니다.")?.to_str()?.parse()?)
+    };
+    let (width, height) = (size("x-width")?, size("x-height")?);
+    let pixels = bytes.to_vec();
     tauri::async_runtime::spawn_blocking(move || -> Result<()> {
-        ensure!(!png_bytes.is_empty(), "이미지 데이터가 비어 있습니다.");
-        let image = image::load_from_memory_with_format(&png_bytes, image::ImageFormat::Png)
+        ensure!(
+            width > 0 && height > 0 && pixels.len() as u64 == u64::from(width) * u64::from(height) * 4,
+            "편집한 이미지를 읽을 수 없습니다."
+        );
+        let image = image::RgbaImage::from_raw(width, height, pixels)
             .context("편집한 이미지를 읽을 수 없습니다.")?;
-        copy_pixels(&app.state::<Desktop>(), &image.to_rgba8())
+        copy_pixels(&app.state::<Desktop>(), &image)
     })
     .await??;
     Ok(())

@@ -62,6 +62,7 @@
   let ready = $state(false);
   let loading = $state(false);
   let saving = $state(false);
+  let copying = false;
   let error = $state('');
   let tool = $state<Tool>('rect');
   let color = $state<string>('#dc2626');
@@ -553,14 +554,26 @@
   // Ctrl+C without selected text: copy what the canvas shows, annotations included,
   // without saving or closing.
   async function copyImage() {
-    if (!capture || !ready || saving || draft || !canvas) return;
-    error = '';
+    if (!capture || !ready || saving || copying || draft || !canvas) return;
+    const edited = annotations.length > 0;
+    copying = true;
+    // The clipboard still holds the original until this finishes.
+    error = '복사 중…';
     try {
-      if (annotations.length === 0) await invoke('copy_capture', { id: capture.id });
-      else await invoke('copy_image', await encodeImage());
-      error = '편집한 이미지를 클립보드에 복사했어요.';
+      if (edited) {
+        draw();
+        const { width, height } = canvas;
+        // Raw pixels: encoding a large capture as PNG only to decode it again takes about a second.
+        const pixels = canvas.getContext('2d')!.getImageData(0, 0, width, height).data;
+        await invoke('copy_image', new Uint8Array(pixels.buffer), {
+          headers: { 'x-width': String(width), 'x-height': String(height) },
+        });
+      } else await invoke('copy_capture', { id: capture.id });
+      error = edited ? '편집한 이미지를 클립보드에 복사했어요.' : '이미지를 클립보드에 복사했어요.';
     } catch (e) {
       error = String(e);
+    } finally {
+      copying = false;
     }
   }
 
