@@ -540,6 +540,7 @@ const PARTICLES: &[&str] = &[
 /// Names that are written differently in captures than they are typed.
 const ALIASES: &[&[&str]] = &[
     &["에러", "오류", "error"],
+    &["달력", "캘린더", "calendar"],
     &["피그마", "figma"],
     &["크롬", "chrome"],
     &["사파리", "safari"],
