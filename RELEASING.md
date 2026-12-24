@@ -27,6 +27,11 @@ Add a `Release-As:` footer only when the user asks for a specific version.
 5. Never edit the version in `package.json`, `src-tauri/tauri.conf.json`, `Cargo.toml`,
    `Cargo.lock` or `CHANGELOG.md` by hand. release-please owns them.
 
+## Test installers
+
+Run the **Test build** workflow (`.github/workflows/test-build.yml`) from the Actions tab to get
+Windows and macOS installers without releasing. They are kept as workflow artifacts for 14 days.
+
 ## Microsoft Store
 
 The Store version is derived from the app version: app `0.3.1` -> Store `1.3.1.0`
