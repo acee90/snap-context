@@ -28,7 +28,8 @@ jobs:
             bundle: nsis
             artifact: Captr-test-windows-x64
           - platform: macOS Apple Silicon
-            runner: macos-15
+            # Cross-compiles: Apple Silicon runners are often unavailable. Tests run as x86_64.
+            runner: macos-15-intel
             target: aarch64-apple-darwin
             bundle: dmg
             artifact: Captr-test-macos-arm64
