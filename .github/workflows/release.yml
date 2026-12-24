@@ -8,6 +8,10 @@ on:
       release_tag:
         description: Existing draft release tag to rebuild (leave blank to run release-please)
         type: string
+      submit_to_store:
+        description: Submit to the Microsoft Store after publishing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -71,7 +75,8 @@ jobs:
             bundle: appimage
             asset: Captr-linux-x64.AppImage
           - platform: macOS Apple Silicon
-            runner: macos-15
+            # Cross-compiles: Apple Silicon runners are often unavailable.
+            runner: macos-15-intel
             target: aarch64-apple-darwin
             bundle: dmg
             asset: Captr-macos-arm64.dmg
@@ -189,7 +194,8 @@ jobs:
     name: Submit to Microsoft Store
     needs: [release-please, publish]
     # Skipped until the Partner Center product ID is configured for the environment.
-    if: vars.STORE_PRODUCT_ID != ''
+    # A manual run submits only when asked to.
+    if: vars.STORE_PRODUCT_ID != '' && (github.event_name == 'push' || inputs.submit_to_store)
     runs-on: windows-2025
     timeout-minutes: 30
     environment: microsoft-store

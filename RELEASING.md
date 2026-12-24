@@ -37,3 +37,7 @@ Windows and macOS installers without releasing. They are kept as workflow artifa
 The Store version is derived from the app version: app `0.3.1` -> Store `1.3.1.0`
 (`(major+1).minor.patch.0`). It is submitted automatically by the `store` job in
 `.github/workflows/release.yml` after the release PR is merged.
+
+If a build fails, the release stays a draft. Run **Release Captr** manually with `release_tag`
+set to that tag to rebuild and publish it. A manual run submits to the Store only when
+`submit_to_store` is checked.
