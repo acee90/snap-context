@@ -55,6 +55,12 @@ ureq = { version = "3.6", default-features = false, features = ["rustls", "platf
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSResponder", "NSWindow"] }
 objc2 = "0.6.5"
 
+# Smaller downloads in exchange for slower release builds.
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true
+
 [profile.dev]
 debug = 0
 
