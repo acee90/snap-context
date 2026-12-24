@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Tags, X } from '@lucide/svelte';
+  import { Flag, Tags, X } from '@lucide/svelte';
   import { invoke, listen, type TaggingStatus } from './api';
 
   let status = $state<TaggingStatus | null>(null);
@@ -154,6 +154,15 @@
         <button class="quiet" onclick={() => (confirming = 'disconnect')}>연결 해제</button>
       </div>
     {/if}
+  {/if}
+  {#if status && (status.connected || status.tagged)}
+    <button
+      class="link"
+      title="브라우저에서 공개 문의 게시판을 열어요"
+      onclick={() => run(() => invoke('tagging_report'))}
+    >
+      <Flag size={12} /> 태그 문제 신고
+    </button>
   {/if}
   {#if message}<p class="form-error" role="alert">{message}</p>{/if}
 </section>
