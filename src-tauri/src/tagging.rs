@@ -33,6 +33,7 @@ const SCHEMA_VERSION: i64 = 1;
 const PROMPT_VERSION: i64 = 1;
 
 const SITE: &str = "https://openrouter.ai";
+const REPORT_SITE: &str = "https://github.com/acee90/snap-context/issues/new";
 /// Every model here has an endpoint that keeps no data, not even for abuse monitoring.
 const MODELS: &[(&str, &str)] = &[
     ("mistralai/mistral-5-nano", "Mistral 5 Nano"),
@@ -509,6 +510,15 @@ fn authorize_url(port: u16, state: &str, verifier: &str) -> String {
     )
 }
 
+fn percent_encode(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -752,6 +762,24 @@ pub fn tagging_resume(state: State<Desktop>) {
     let _ = state.tagger.wake.send(());
 }
 
+/// A new issue with only the versions filled in. Nothing is sent until the user submits it.
+fn report_url(model: &str) -> String {
+    let body = format!(
+        "어떤 태그나 설명이 문제인가요? (틀린 내용, 부적절한 표현 등)\n\n\n\
+         ---\n공개 게시판이에요. 개인정보나 캡처 원본은 올리지 마세요.\n\
+         Captr {} · {} · {model} · 프롬프트 {PROMPT_VERSION}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+    );
+    format!("{REPORT_SITE}?title={}&body={}", percent_encode("[태그 문제] "), percent_encode(&body))
+}
+
+#[tauri::command]
+pub async fn tagging_report(state: State<'_, Desktop>) -> Ui<()> {
+    let model = Config::load(&state.library.lock())?.model;
+    Ok(open::that_detached(report_url(&model)).context("브라우저를 열 수 없습니다.")?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -878,6 +906,15 @@ mod tests {
         let url = authorize_url(5123, "st", "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk");
         assert!(url.contains("code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&"));
         assert!(url.contains("callback_url=http%3A%2F%2F127.0.0.1%3A5123%2Fcallback&"));
+    }
+
+    #[test]
+    fn report_url_carries_the_versions() {
+        let url = report_url(MODELS[0].0);
+        assert!(url.is_ascii() && !url.contains([' ', '\n']) && url.matches('&').count() == 1);
+        let body = percent_decode(url.split_once("&body=").unwrap().1);
+        assert!(body.contains(env!("CARGO_PKG_VERSION")) && body.contains(MODELS[0].0));
+        assert!(body.contains("개인정보나 캡처 원본은 올리지 마세요.\nCaptr"));
     }
 
     #[test]

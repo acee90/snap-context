@@ -1468,7 +1468,8 @@ fn main() {
             tagging::tagging_disconnect,
             tagging::tagging_configure,
             tagging::tagging_queue_existing,
-            tagging::tagging_resume
+            tagging::tagging_resume,
+            tagging::tagging_report
         ])
         .build(tauri::generate_context!())
         .expect("Captr 실행 실패")
