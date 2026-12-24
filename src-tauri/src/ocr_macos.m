@@ -36,9 +36,16 @@ int snap_ocr_macos_recognize(const uint8_t *png_bytes, size_t png_len, char **ou
         request.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
         request.usesLanguageCorrection = YES;
 
-        if (@available(macOS 13.0, *)) {
+        // Not @available: it calls ___isPlatformVersionAtLeast, which the release build's LTO drops
+        // from the Rust standard library, so linking fails.
+        NSOperatingSystemVersion ventura = {13, 0, 0};
+        if ([NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:ventura]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability"
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
             request.revision = VNRecognizeTextRequestRevision3;
             request.automaticallyDetectsLanguage = YES;
+#pragma clang diagnostic pop
             request.recognitionLanguages = @[@"ko-KR", @"en-US"];
         } else {
             NSError *langError = nil;
