@@ -94,6 +94,8 @@
   } | null>(null);
   let renameInput = $state<HTMLInputElement>();
   let revealIds: number[] = [];
+  // Select the newest capture on the next refresh. The first load counts as opening the library.
+  let revealLatest = true;
   let revision = 0,
     messageTimer: ReturnType<typeof setTimeout>;
   let gesture: { pointer: number; x: number; y: number; id: number; dragged: boolean } | null =
@@ -164,7 +166,9 @@
       scheduleOcrSearch(query, true);
     }
     const ids = revealIds.filter(id => available.has(id));
+    if (!ids.length && revealLatest && items.length) ids.push(items[0].id);
     revealIds = [];
+    revealLatest = false;
     if (ids.length) {
       const id = ids[0];
       query = '';
@@ -191,11 +195,12 @@
       listen('library-changed', () => {
         void run(refresh);
       }),
-      listen<number | null>('show-history', ({ payload }) => {
+      listen<[number | null, boolean]>('show-history', ({ payload: [id, latest] }) => {
         settings = false;
         renaming = null;
         closeContextMenu();
-        revealIds = payload === null ? [] : [payload];
+        revealIds = id === null ? [] : [id];
+        revealLatest ||= latest;
         void run(refresh);
       }),
       listen<number[]>('select-copies', ({ payload }) => {
@@ -264,18 +269,22 @@
     selection = [];
     selectionAnchor = null;
   }
-  function toggle(id: number, event: MouseEvent) {
+  // Like a file manager: a click selects one item, Ctrl/⌘ adds or removes one, Shift takes a range.
+  // The check button always adds.
+  function select(id: number, event: MouseEvent, add = event.ctrlKey || event.metaKey) {
     if (event.shiftKey && selectionAnchor !== null) {
       const first = filtered.findIndex((item) => item.id === selectionAnchor);
       const last = filtered.findIndex((item) => item.id === id);
       if (first !== -1 && last !== -1) {
         const range = filtered.slice(Math.min(first, last), Math.max(first, last) + 1);
-        selection = [...new Set([...selection, ...range.map((item) => item.id)])];
+        const ids = range.map((item) => item.id);
+        selection = add ? [...new Set([...selection, ...ids])] : ids;
         return;
       }
     }
     selectionAnchor = id;
-    selection = selected.has(id) ? selection.filter((v) => v !== id) : [...selection, id];
+    if (!add) selection = [id];
+    else selection = selected.has(id) ? selection.filter((v) => v !== id) : [...selection, id];
   }
   function selectGroup(items: Capture[]) {
     selectionAnchor = null;
@@ -622,7 +631,7 @@
         query = '';
         clearSelection();
         search?.blur();
-      } else if (selection.length) clearSelection();
+      } else if (selection.length > 1) clearSelection();
       else void run(() => invoke('hide_history'));
       return;
     }
@@ -911,7 +920,7 @@
                     <div class="image-wrap">
                       <button
                         class="thumb"
-                        title="클릭해 선택 또는 해제 · 두 번 클릭해 기본 앱에서 열기 · Space로 미리보기 · E로 주석 편집 · T로 텍스트 복사 · F2로 이름 변경 · 끌어 첨부"
+                        title="클릭해 선택 · Ctrl(⌘)+클릭으로 여러 장 선택 · 두 번 클릭해 기본 앱에서 열기 · Space로 미리보기 · E로 주석 편집 · T로 텍스트 복사 · F2로 이름 변경 · 끌어 첨부"
                         aria-label={item.name + ' 선택'}
                         aria-pressed={selected.has(item.id)}
                         aria-keyshortcuts={ariaKeys('history.preview', 'history.edit', 'history.copyText', 'history.rename')}
@@ -922,7 +931,7 @@
                         onlostpointercapture={endFileGesture}
                         onclick={(e) => {
                           if ((!skipClick || e.detail === 0) && e.detail < 2) {
-                            toggle(item.id, e);
+                            select(item.id, e);
                           }
                           skipClick = false;
                         }}
@@ -934,7 +943,7 @@
                         role="checkbox"
                         aria-checked={selected.has(item.id)}
                         aria-label={item.name + ' 선택'}
-                        onclick={(e) => toggle(item.id, e)}
+                        onclick={(e) => select(item.id, e, true)}
                         >{#if selected.has(item.id)}<Check
                             size={13}
                             strokeWidth={3}
@@ -962,7 +971,7 @@
                           title={[item.name, item.app, capturedAt, resolution, retention]
                             .filter(Boolean).join(' · ')}
                           aria-pressed={selected.has(item.id)}
-                          onclick={(e) => toggle(item.id, e)}
+                          onclick={(e) => select(item.id, e)}
                         >{item.name}</button>
                       {/if}
                       {#if gridSize === 'large'}

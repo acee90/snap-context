@@ -251,11 +251,13 @@ fn show_history(app: &AppHandle, monitor: &tauri::Monitor, capture_id: Option<i6
     dismiss_toast(app, None)?;
     hide_preview(app)?;
     let w = window(app, "main")?;
+    // Opening the library starts at the newest capture; an open one keeps its selection.
+    let latest = capture_id.is_none() && !w.is_visible()?;
     corner(&w, monitor)?;
     present_on_desktop(&w)?;
     corner(&w, monitor)?;
     w.set_focus()?;
-    app.emit_to("main", "show-history", capture_id)?;
+    app.emit_to("main", "show-history", (capture_id, latest))?;
     Ok(())
 }
 
