@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.3.1](https://github.com/acee90/snap-context/compare/v0.3.0...v0.3.1) (2026-12-24)
+
+
+### Features
+
+* OpenRouter 계정으로 캡처 자동 태깅 추가 ([#25](https://github.com/acee90/snap-context/issues/25)) ([556ac4d](https://github.com/acee90/snap-context/commit/556ac4dd80723add061b7e02a1800ecde5e78186)), closes [#21](https://github.com/acee90/snap-context/issues/21)
+* 문장으로 캡처 찾기 추가 ([605ca29](https://github.com/acee90/snap-context/commit/605ca297c33514388fc9e95aa0806d6323c2edcc))
+* 문장으로 캡처 찾기 추가 ([58cb1b7](https://github.com/acee90/snap-context/commit/58cb1b7a19ec006c131111c582066a58e1409468)), closes [#21](https://github.com/acee90/snap-context/issues/21)
+* 최근 캡처를 열면 최신 캡처 선택, 클릭하면 한 장만 선택 ([#26](https://github.com/acee90/snap-context/issues/26)) ([1ee0278](https://github.com/acee90/snap-context/commit/1ee02785dc74bba2fa448994c98f205dfa6c6088))
+* 캡처 초성 검색 추가 ([9470a29](https://github.com/acee90/snap-context/commit/9470a29a4acd31331cc9d74b4ba0b79e625244b7))
+* 캡처 초성 검색 추가 ([ff3f31e](https://github.com/acee90/snap-context/commit/ff3f31efe7f3f312fe674fe33710bd559e0f3d0f)), closes [#21](https://github.com/acee90/snap-context/issues/21)
+
+
+### Bug Fixes
+
+* 편집 중 복사가 늦어 원본이 붙여넣어지는 문제 수정 ([1ee0278](https://github.com/acee90/snap-context/commit/1ee02785dc74bba2fa448994c98f205dfa6c6088))
+
 ## [0.3.0](https://github.com/acee90/snap-context/compare/v0.2.0...v0.3.0) (2026-12-17)
 
 
