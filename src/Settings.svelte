@@ -13,6 +13,7 @@
     mac,
     serialize,
   } from './keymap.svelte';
+  import Tagging from './Tagging.svelte';
   let { initial, close, saved }: { initial: Preferences; close: () => void; saved: () => void } =
     $props();
   const globals = [
@@ -125,7 +126,10 @@
 <svelte:window onkeydown={record} />
 <section class="settings">
   <button class="back" onclick={close}><ArrowLeft size={15} /> 최근 캡처</button>
-  <h1>단축키 설정</h1>
+  <h1>설정</h1>
+  <Tagging />
+
+  <h2 class="settings-section">단축키</h2>
   <p class="muted intro">
     항목을 누르고 사용할 키를 입력하세요. 취소하려면 Esc를 누르세요.
   </p>

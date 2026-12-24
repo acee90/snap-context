@@ -12,12 +12,17 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 anyhow = "1"
 arboard = "3.7"
+base64 = "0.23"
 blake3 = "1"
+getrandom = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 open = { version = "5.4.5", features = ["shellexecute-on-windows"] }
+keyring = "4.2"
 parking_lot = "0.12"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
 tauri = { version = "~2.12", features = ["tray-icon", "image-png"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
@@ -27,6 +32,8 @@ xcap = "0.9.11"
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 drag = "2.1"
+# The system TLS stack keeps the app small and trusts certificates installed by an organization.
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default", "win-system-proxy"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = [
@@ -42,10 +49,17 @@ windows = { version = "0.62", features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
+ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSResponder", "NSWindow"] }
 objc2 = "0.6.5"
+
+# Smaller downloads in exchange for slower release builds.
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true
 
 [profile.dev]
 debug = 0

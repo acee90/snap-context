@@ -62,6 +62,16 @@ fn entry_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     })
 }
 
+pub struct TagRecord {
+    pub json: String,
+    pub search_text: String,
+    pub schema_version: i64,
+    pub app_version: String,
+    pub tagged_at: i64,
+    pub model: String,
+    pub prompt_version: i64,
+}
+
 pub struct Library {
     db: Connection,
     pub root: PathBuf,
@@ -530,6 +540,7 @@ const PARTICLES: &[&str] = &[
 /// Names that are written differently in captures than they are typed.
 const ALIASES: &[&[&str]] = &[
     &["에러", "오류", "error"],
+    &["달력", "캘린더", "calendar"],
     &["피그마", "figma"],
     &["크롬", "chrome"],
     &["사파리", "safari"],
@@ -805,6 +816,21 @@ impl Library {
         if !db.prepare("SELECT * FROM captures")?.column_names().any(|name| name == "folder") {
             db.execute("ALTER TABLE captures ADD COLUMN folder TEXT", [])?;
         }
+        // Tags belong to one version of the image: readers compare `digest` with the capture.
+        // The versions are columns so they stay readable when the shape of `tags` changes.
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS capture_tags(
+               capture_id INTEGER PRIMARY KEY, digest TEXT NOT NULL, status TEXT NOT NULL,
+               due_at INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+               tags TEXT NOT NULL DEFAULT '', search_text TEXT NOT NULL DEFAULT '',
+               schema_version INTEGER, app_version TEXT, tagged_at INTEGER,
+               model TEXT, prompt_version INTEGER
+             );
+             CREATE INDEX IF NOT EXISTS capture_tags_queue ON capture_tags(status, due_at);
+             CREATE TRIGGER IF NOT EXISTS capture_tags_ad AFTER DELETE ON captures BEGIN
+               DELETE FROM capture_tags WHERE capture_id = OLD.id;
+             END;",
+        )?;
         Ok(Self { db, root, legacy })
     }
 
@@ -1021,8 +1047,115 @@ impl Library {
         Ok(ids)
     }
 
-    /// Searches names, apps and body text. Values are body snippets, empty when only the name,
-    /// app or date matched.
+    /// Queues captures for tagging, except those whose current image is already queued, tagged
+    /// or skipped.
+    pub fn queue_tags(&mut self, ids: &[i64], due_at: i64) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for id in ids {
+            tx.execute(
+                "INSERT INTO capture_tags(capture_id, digest, status, due_at)
+                   SELECT id, digest, 'queued', ?2 FROM captures WHERE id=?1 AND pending=''
+                 ON CONFLICT(capture_id) DO UPDATE SET
+                   digest=excluded.digest, status='queued', due_at=excluded.due_at, attempts=0,
+                   tags='', search_text='', schema_version=NULL, app_version=NULL,
+                   tagged_at=NULL, model=NULL, prompt_version=NULL
+                 WHERE digest!=excluded.digest OR status='failed'",
+                [*id, due_at],
+            )?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    /// Captures whose current image has never been queued, with the app they were taken in.
+    pub fn untagged(&self) -> Result<Vec<(i64, String)>> {
+        let mut stmt = self.db.prepare(
+            "SELECT c.id, c.app FROM captures c
+             LEFT JOIN capture_tags t ON t.capture_id=c.id AND t.digest=c.digest
+             WHERE c.pending='' AND (t.status IS NULL OR t.status='failed') ORDER BY c.id DESC",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn cancel_queued_tags(&self) -> Result<()> {
+        self.db.execute("DELETE FROM capture_tags WHERE status='queued'", [])?;
+        Ok(())
+    }
+
+    /// The queued capture that is due first, as its id and due time.
+    pub fn next_tag(&self) -> Result<Option<(i64, i64)>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT t.capture_id, t.due_at FROM capture_tags t
+                 JOIN captures c ON c.id=t.capture_id AND c.digest=t.digest AND c.pending=''
+                 WHERE t.status='queued' ORDER BY t.due_at, t.capture_id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// Numbers of queued and tagged captures.
+    pub fn tag_counts(&self) -> Result<(i64, i64)> {
+        Ok(self.db.query_row(
+            "SELECT COUNT(*) FILTER (WHERE t.status='queued'), COUNT(*) FILTER (WHERE t.status='done')
+             FROM capture_tags t JOIN captures c ON c.id=t.capture_id AND c.digest=t.digest",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
+    pub fn set_tag_status(&self, id: i64, status: &str) -> Result<()> {
+        self.db.execute(
+            "UPDATE capture_tags SET status=?2 WHERE capture_id=?1 AND status='queued'",
+            params![id, status],
+        )?;
+        Ok(())
+    }
+
+    pub fn delay_tag(&self, id: i64, due_at: i64) -> Result<()> {
+        self.db.execute(
+            "UPDATE capture_tags SET due_at=?2 WHERE capture_id=?1 AND status='queued'",
+            [id, due_at],
+        )?;
+        Ok(())
+    }
+
+    /// Schedules another attempt, or gives up after the third failure.
+    pub fn tag_failed(&self, id: i64, retry_at: i64) -> Result<()> {
+        self.db.execute(
+            "UPDATE capture_tags SET attempts=attempts+1, due_at=?2,
+               status=CASE WHEN attempts>=2 THEN 'failed' ELSE status END
+             WHERE capture_id=?1 AND status='queued'",
+            [id, retry_at],
+        )?;
+        Ok(())
+    }
+
+    /// Stores tags unless the image changed or tagging was cancelled in the meantime.
+    pub fn set_tags(&self, id: i64, digest: &str, tags: &TagRecord) -> Result<bool> {
+        Ok(self.db.execute(
+            "UPDATE capture_tags SET status='done', tags=?3, search_text=?4, schema_version=?5,
+               app_version=?6, tagged_at=?7, model=?8, prompt_version=?9
+             WHERE capture_id=?1 AND digest=?2 AND status='queued'
+               AND EXISTS(SELECT 1 FROM captures WHERE id=?1 AND digest=?2)",
+            params![
+                id,
+                digest,
+                tags.json,
+                tags.search_text,
+                tags.schema_version,
+                tags.app_version,
+                tags.tagged_at,
+                tags.model,
+                tags.prompt_version
+            ],
+        )? > 0)
+    }
+
+    /// Searches names, apps, body text and tags. Values are snippets of the
+    /// body text or tags, empty when only the name, app or date matched.
     pub fn search_ocr(&self, query: &str) -> Result<HashMap<i64, String>> {
         self.search_at(query, now())
     }
@@ -1084,6 +1217,20 @@ impl Library {
                 matches.insert(row.get(0)?, make_ocr_snippet(&text, &[word]));
             }
         }
+        let mut stmt = self.db.prepare(
+            "SELECT c.id, t.search_text FROM capture_tags t
+             JOIN captures c ON c.id=t.capture_id AND c.digest=t.digest
+             WHERE t.status='done' AND c.pending!='save'",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let text = row.get_ref(1)?.as_str()?;
+            if text.to_lowercase().contains(word) {
+                matches
+                    .entry(row.get(0)?)
+                    .or_insert_with(|| make_ocr_snippet(text, &[word]));
+            }
+        }
         Ok(matches)
     }
 
@@ -1101,8 +1248,9 @@ impl Library {
         let mut best = if strict { terms.len() } else { terms.len().div_ceil(2) };
         let mut found = Vec::new();
         let mut stmt = self.db.prepare(
-            "SELECT id, name, app, ocr_text FROM captures
-             WHERE pending != 'save' AND created_at >= ?1 AND created_at < ?2",
+            "SELECT c.id, c.name, c.app, c.ocr_text, IFNULL(t.search_text, '') FROM captures c
+             LEFT JOIN capture_tags t ON t.capture_id=c.id AND t.digest=c.digest
+             WHERE c.pending != 'save' AND c.created_at >= ?1 AND c.created_at < ?2",
         )?;
         let mut rows = stmt.query([start, end])?;
         while let Some(row) = rows.next()? {
@@ -1111,33 +1259,46 @@ impl Library {
                 Haystack::new(row.get_ref(3)?.as_str()?, true, split),
                 Haystack::new(name.strip_suffix(".png").unwrap_or(name), false, split),
                 Haystack::new(row.get_ref(2)?.as_str()?, false, split),
+                Haystack::new(row.get_ref(4)?.as_str()?, false, split),
             ];
             let mut count = 0;
             let mut body_hits = Vec::new();
+            let mut tag_hits = Vec::new();
             for term in terms {
                 let body_hit = term.find(&texts[0]);
-                if body_hit.is_some() || texts[1..].iter().any(|text| term.find(text).is_some()) {
+                let tag_hit = term.find(&texts[3]);
+                if body_hit.is_some()
+                    || tag_hit.is_some()
+                    || texts[1..3].iter().any(|text| term.find(text).is_some())
+                {
                     count += 1;
                 }
                 body_hits.extend(body_hit);
+                tag_hits.extend(tag_hit);
             }
             if count > best {
                 best = count;
                 found.clear();
             }
             if count == best {
-                found.push((row.get::<_, i64>(0)?, body_hits));
+                found.push((row.get::<_, i64>(0)?, body_hits, tag_hits));
             }
         }
 
         let mut body = self.db.prepare("SELECT ocr_text FROM captures WHERE id = ?1")?;
+        let mut tags = self.db.prepare("SELECT search_text FROM capture_tags WHERE capture_id = ?1")?;
         let mut matches = HashMap::with_capacity(found.len());
-        for (id, hits) in found {
+        for (id, body_hits, tag_hits) in found {
+            let (source, hits) = if body_hits.is_empty() {
+                (&mut tags, tag_hits)
+            } else {
+                (&mut body, body_hits)
+            };
             let snippet = if hits.is_empty() {
                 String::new()
             } else {
                 let hits: Vec<&str> = hits.iter().map(String::as_str).collect();
-                body.query_row([id], |row| {
+                source.query_row([id], |row| {
                     Ok(make_ocr_snippet(row.get_ref(0)?.as_str()?, &hits))
                 })?
             };
@@ -1255,6 +1416,15 @@ impl Library {
         };
         let subject = safe_subject(raw_subject);
         let id = self.save_encoded(png_bytes, image, &subject, &app, timestamp)?;
+        // The copy may exist because something in the original had to be hidden.
+        self.db.execute(
+            "INSERT INTO capture_tags(capture_id, digest, status)
+               SELECT id, digest, 'skipped' FROM captures WHERE id=?1
+             ON CONFLICT(capture_id) DO UPDATE SET
+               digest=excluded.digest, status='skipped', tags='', search_text=''
+             WHERE digest!=excluded.digest OR status!='done'",
+            [source_id],
+        )?;
         self.get(id)
     }
 
@@ -2242,6 +2412,83 @@ mod tests {
         // Filler words are searched literally when nothing else is left.
         assert!(ids("화면").is_empty());
         assert!(ids("  ").is_empty());
+    }
+
+    #[test]
+    fn tags_are_searchable_versioned_and_tied_to_the_image() {
+        let dir = tempdir().unwrap();
+        let mut lib = library(&dir);
+        let record = |search_text: &str| TagRecord {
+            json: "{}".into(),
+            search_text: search_text.into(),
+            schema_version: 1,
+            app_version: "0.3.0".into(),
+            tagged_at: 500,
+            model: "test/model".into(),
+            prompt_version: 1,
+        };
+        let id = save(&mut lib, 100);
+        let other = save(&mut lib, 110);
+        assert_eq!(lib.untagged().unwrap().len(), 2);
+        lib.queue_tags(&[id], 220).unwrap();
+        assert_eq!(lib.next_tag().unwrap(), Some((id, 220)));
+        assert_eq!(lib.untagged().unwrap().len(), 1);
+
+        let digest = lib.get(id).unwrap().digest;
+        assert!(!lib.set_tags(id, "outdated", &record("가격표")).unwrap());
+        assert!(lib.set_tags(id, &digest, &record("다크모드 가격표 요금제 비교")).unwrap());
+        assert_eq!(lib.next_tag().unwrap(), None);
+        assert_eq!(lib.tag_counts().unwrap(), (0, 1));
+        let saved: (i64, String, i64, String, i64) = lib
+            .db
+            .query_row(
+                "SELECT schema_version,app_version,tagged_at,model,prompt_version FROM capture_tags",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(saved, (1, "0.3.0".into(), 500, "test/model".into(), 1));
+
+        // Single indexed term, sentence and initials all reach tags.
+        for query in ["다크모드", "저번에 본 다크모드 가격표", "ㄷㅋㅁㄷ ㄱㄱㅍ"] {
+            let hits = lib.search_ocr(query).unwrap();
+            assert_eq!(hits.len(), 1, "{query}");
+            assert!(hits[&id].contains("다크모드"));
+        }
+
+        // Editing the image drops its tags and lets it be queued again.
+        let edited = DynamicImage::ImageRgba8(RgbaImage::from_pixel(5, 5, Rgba([2, 3, 4, 255])));
+        let bytes = encode(&edited, ImageFormat::Png).unwrap();
+        lib.overwrite(id, &bytes, &edited).unwrap();
+        assert!(lib.search_ocr("다크모드").unwrap().is_empty());
+        assert!(lib.search_ocr("다크모드 가격표").unwrap().is_empty());
+        lib.queue_tags(&[id], 300).unwrap();
+        assert_eq!(lib.next_tag().unwrap(), Some((id, 300)));
+
+        // Saving an edited copy keeps the original from being sent.
+        lib.save_copy(id, &bytes, &edited, 310).unwrap();
+        assert_eq!(lib.next_tag().unwrap(), None);
+        lib.queue_tags(&[id], 320).unwrap();
+        assert_eq!(lib.next_tag().unwrap(), None);
+
+        // The third failure is final until the capture is queued by hand.
+        lib.queue_tags(&[other], 400).unwrap();
+        for retry in [410, 420, 430] {
+            assert!(lib.next_tag().unwrap().is_some());
+            lib.tag_failed(other, retry).unwrap();
+        }
+        assert_eq!(lib.next_tag().unwrap(), None);
+        lib.queue_tags(&[other], 440).unwrap();
+        assert_eq!(lib.next_tag().unwrap(), Some((other, 440)));
+        lib.cancel_queued_tags().unwrap();
+        assert_eq!(lib.next_tag().unwrap(), None);
+
+        // Deleting a capture deletes its tags.
+        let selected = HashSet::from([id, other]);
+        lib.clean_entries(500, Some(&selected), |p| Ok(fs::remove_file(p)?)).unwrap();
+        let left: i64 =
+            lib.db.query_row("SELECT COUNT(*) FROM capture_tags WHERE capture_id IN (?1,?2)", [id, other], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
     }
 
     #[test]

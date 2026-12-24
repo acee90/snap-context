@@ -7,6 +7,7 @@ mod mac_spaces;
 mod ocr;
 mod sharing;
 mod shortcuts;
+mod tagging;
 
 use anyhow::{anyhow, ensure, Context, Result};
 use arboard::{Clipboard, ImageData};
@@ -99,6 +100,7 @@ struct Desktop {
     preview: Mutex<Option<Preview>>,
     dragging: Mutex<Option<sharing::ActiveDrag>>,
     ocr_tx: mpsc::Sender<i64>,
+    tagger: tagging::Tagger,
 }
 
 fn window(app: &AppHandle, label: &str) -> Result<WebviewWindow> {
@@ -719,6 +721,7 @@ fn finish(app: &AppHandle, label: &str, token: u64, selection: Selection) -> Res
         };
         app.emit_to("main", "library-changed", ())?;
         let _ = state.ocr_tx.send(id);
+        tagging::enqueue(app, id);
         cleanup(app)?;
         if let Err(e) = copy_pixels(&state, &shot.pixels) {
             history(app)?;
@@ -1107,6 +1110,7 @@ async fn save_annotated_capture(app: AppHandle, request: tauri::ipc::Request<'_>
         }
     })
     .await??;
+    tagging::enqueue(&app, saved.id);
     if batch {
         let _ = app.state::<Desktop>().ocr_tx.send(saved.id);
         return Ok(saved);
@@ -1304,6 +1308,7 @@ fn main() {
                 history: lib.setting("history_key")?.unwrap_or(defaults.history),
             };
             let (ocr_tx, ocr_rx) = mpsc::channel::<i64>();
+            let (tagger, tag_rx) = tagging::Tagger::new();
             app.manage(Desktop {
                 library: Mutex::new(lib),
                 bindings: Mutex::new(Bindings {
@@ -1321,6 +1326,7 @@ fn main() {
                 preview: Mutex::new(None),
                 dragging: Mutex::new(None),
                 ocr_tx,
+                tagger,
             });
             shortcuts::initial(app.handle());
             let main = WebviewWindowBuilder::from_config(
@@ -1388,6 +1394,7 @@ fn main() {
                     }
                 }
             });
+            tagging::spawn(app.handle(), tag_rx);
             let state = app.state::<Desktop>();
             if let Ok(pending_ids) = state.library.lock().pending_ocr_ids(200) {
                 for id in pending_ids {
@@ -1445,7 +1452,14 @@ fn main() {
             open_folder,
             drag_files,
             preferences,
-            set_shortcuts
+            set_shortcuts,
+            tagging::tagging_status,
+            tagging::tagging_connect,
+            tagging::tagging_cancel_connect,
+            tagging::tagging_disconnect,
+            tagging::tagging_configure,
+            tagging::tagging_queue_existing,
+            tagging::tagging_resume
         ])
         .build(tauri::generate_context!())
         .expect("Captr 실행 실패")
