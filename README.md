@@ -29,7 +29,9 @@
 
 ### macOS
 
-**[Mac 설치 파일 다운로드 (.dmg)](https://github.com/acee90/snap-context/releases/latest)** · Apple Silicon(M1 이상), macOS 12.3 이상
+**[Mac 설치 파일 다운로드 (.dmg)](https://github.com/acee90/snap-context/releases)** · Apple Silicon(M1 이상), macOS 12.3 이상
+
+Mac 설치 파일은 일부 버전에만 있습니다. 목록에서 `Captr-macos-arm64.dmg`가 있는 가장 최근 버전을 받으세요.
 
 Mac이 Apple Silicon 모델인지 모르겠다면 ** → 이 Mac에 관하여**에서 칩 이름을 확인하세요.
 
@@ -146,7 +148,7 @@ npm run build
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
 
-`main`에 반영된 Conventional Commits를 바탕으로 release-please가 버전과 변경 기록을 갱신하는 PR을 엽니다. 이 PR을 병합하면 GitHub Actions가 태그에서 운영체제별 설치 파일을 빌드하고, 세 파일이 모두 준비되면 릴리스를 공개합니다. 실패한 초안은 [릴리스 워크플로](https://github.com/acee90/snap-context/actions/workflows/release.yml)에 `release_tag`를 지정해 다시 빌드할 수 있습니다.
+`main`에 반영된 Conventional Commits를 바탕으로 release-please가 버전과 변경 기록을 갱신하는 PR을 엽니다. 이 PR을 병합하면 GitHub Actions가 태그에서 Windows와 Linux 설치 파일을 빌드하고, 두 파일이 모두 준비되면 릴리스를 공개합니다. macOS는 [Build macOS 워크플로](https://github.com/acee90/snap-context/actions/workflows/macos-build.yml)를 수동으로 실행할 때만 빌드하며, `release_tag`를 지정하면 그 릴리스에 설치 파일을 추가합니다. 실패한 초안은 [릴리스 워크플로](https://github.com/acee90/snap-context/actions/workflows/release.yml)에 `release_tag`를 지정해 다시 빌드할 수 있습니다.
 
 ### Microsoft Store 제출용 MSIX
 

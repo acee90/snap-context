@@ -30,7 +30,15 @@ Add a `Release-As:` footer only when the user asks for a specific version.
 ## Test installers
 
 Run the **Test build** workflow (`.github/workflows/test-build.yml`) from the Actions tab to get
-Windows and macOS installers without releasing. They are kept as workflow artifacts for 14 days.
+a Windows installer without releasing. It is kept as a workflow artifact for 14 days.
+
+## macOS
+
+Releases contain Windows and Linux only. macOS is built only by hand, with the **Build macOS**
+workflow (`.github/workflows/macos-build.yml`):
+
+- `release_tag` set (e.g. `v0.3.2`): builds that tag and adds `Captr-macos-arm64.dmg` to the release.
+- `release_tag` blank: test build of the selected branch, kept as a workflow artifact for 14 days.
 
 ## Microsoft Store
 
