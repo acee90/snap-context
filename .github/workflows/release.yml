@@ -20,6 +20,7 @@ concurrency:
   group: captr-release
   cancel-in-progress: false
 
+# macOS is built separately: see macos-build.yml.
 jobs:
   release-please:
     if: github.ref == 'refs/heads/main'
@@ -74,12 +75,6 @@ jobs:
             target: x86_64-unknown-linux-gnu
             bundle: appimage
             asset: Captr-linux-x64.AppImage
-          - platform: macOS Apple Silicon
-            # Cross-compiles: Apple Silicon runners are often unavailable.
-            runner: macos-15-intel
-            target: aarch64-apple-darwin
-            bundle: dmg
-            asset: Captr-macos-arm64.dmg
     env:
       RUST_TARGET: ${{ matrix.target }}
       BUNDLE: ${{ matrix.bundle }}
@@ -114,9 +109,6 @@ jobs:
 
       - name: Build Tauri installer
         shell: bash
-        env:
-          APPLE_SIGNING_IDENTITY: '-'
-          TAURI_BUNDLER_DMG_IGNORE_CI: 'true'
         run: npm run tauri build -- --target "$RUST_TARGET" --bundles "$BUNDLE" -- --locked
 
       - name: Package for Microsoft Store
@@ -172,7 +164,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.release-please.outputs.tag }}
         run: |
-          assets=(Captr-linux-x64.AppImage Captr-macos-arm64.dmg Captr-windows-x64-setup.exe)
+          assets=(Captr-linux-x64.AppImage Captr-windows-x64-setup.exe)
           for asset in "${assets[@]}"; do
             test -s "$asset"
           done
@@ -182,10 +174,10 @@ jobs:
             exit 1
           fi
           gh release upload "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-          actual=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | map(.name) | sort | .[]')
+          actual=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | map(.name) | map(select(. != "Captr-macos-arm64.dmg")) | sort | .[]')
           expected=$(printf '%s\n' "${assets[@]}")
           if [[ "$actual" != "$expected" ]]; then
-            echo "The draft release does not have the expected three installers." >&2
+            echo "The draft release does not have the expected two installers." >&2
             exit 1
           fi
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
