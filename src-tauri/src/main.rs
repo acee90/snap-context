@@ -1242,6 +1242,20 @@ struct TrayActions {
     capture: tauri::menu::MenuItem<tauri::Wry>,
 }
 
+/// Windows shows the tray icon at 16 px times the display scale, and blurs it when it has to resize.
+fn tray_icon(app: &AppHandle) -> &'static [u8] {
+    let scale = match app.primary_monitor() {
+        Ok(Some(monitor)) if cfg!(windows) => monitor.scale_factor(),
+        _ => 2.0,
+    };
+    match (16.0 * scale).round() as u32 {
+        ..=16 => include_bytes!("../icons/16x16.png"),
+        17..=20 => include_bytes!("../icons/20x20.png"),
+        21..=24 => include_bytes!("../icons/24x24.png"),
+        _ => include_bytes!("../icons/32x32.png"),
+    }
+}
+
 fn tray(app: &AppHandle) -> Result<()> {
     use tauri::menu::{MenuBuilder, MenuItem};
     let (history_key, capture_key) = app.state::<Desktop>().bindings.lock().tray_shortcuts();
@@ -1257,9 +1271,7 @@ fn tray(app: &AppHandle) -> Result<()> {
         .build()?;
     app.manage(items);
     tauri::tray::TrayIconBuilder::with_id("captr")
-        .icon(tauri::image::Image::from_bytes(include_bytes!(
-            "../icons/32x32.png"
-        ))?)
+        .icon(tauri::image::Image::from_bytes(tray_icon(app))?)
         .tooltip("Captr")
         .menu(&menu)
         .on_menu_event(|app, e| match e.id().as_ref() {
@@ -1469,6 +1481,7 @@ fn main() {
             tagging::tagging_configure,
             tagging::tagging_queue_existing,
             tagging::tagging_resume,
+            tagging::tagging_send_now,
             tagging::tagging_report
         ])
         .build(tauri::generate_context!())

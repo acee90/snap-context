@@ -70,6 +70,15 @@ pub struct TagRecord {
     pub tagged_at: i64,
     pub model: String,
     pub prompt_version: i64,
+    /// Coarse brightness grid of the image, to recognize repeats.
+    pub fingerprint: Vec<u8>,
+}
+
+/// A tagged capture whose tags may be reused.
+pub struct TaggedCapture {
+    pub size: (u32, u32),
+    pub body: String,
+    pub tags: TagRecord,
 }
 
 pub struct Library {
@@ -831,6 +840,9 @@ impl Library {
                DELETE FROM capture_tags WHERE capture_id = OLD.id;
              END;",
         )?;
+        if !db.prepare("SELECT * FROM capture_tags")?.column_names().any(|name| name == "fingerprint") {
+            db.execute("ALTER TABLE capture_tags ADD COLUMN fingerprint BLOB", [])?;
+        }
         Ok(Self { db, root, legacy })
     }
 
@@ -1058,7 +1070,7 @@ impl Library {
                  ON CONFLICT(capture_id) DO UPDATE SET
                    digest=excluded.digest, status='queued', due_at=excluded.due_at, attempts=0,
                    tags='', search_text='', schema_version=NULL, app_version=NULL,
-                   tagged_at=NULL, model=NULL, prompt_version=NULL
+                   tagged_at=NULL, model=NULL, prompt_version=NULL, fingerprint=NULL
                  WHERE digest!=excluded.digest OR status='failed'",
                 [*id, due_at],
             )?;
@@ -1082,18 +1094,53 @@ impl Library {
         Ok(())
     }
 
-    /// The queued capture that is due first, as its id and due time.
-    pub fn next_tag(&self) -> Result<Option<(i64, i64)>> {
-        Ok(self
-            .db
-            .query_row(
-                "SELECT t.capture_id, t.due_at FROM capture_tags t
-                 JOIN captures c ON c.id=t.capture_id AND c.digest=t.digest AND c.pending=''
-                 WHERE t.status='queued' ORDER BY t.due_at, t.capture_id DESC LIMIT 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?)
+    /// Queued captures as id, due time and failed attempts, the first due first.
+    pub fn queued_tags(&self) -> Result<Vec<(i64, i64, i64)>> {
+        let mut stmt = self.db.prepare(
+            "SELECT t.capture_id, t.due_at, t.attempts FROM capture_tags t
+             JOIN captures c ON c.id=t.capture_id AND c.digest=t.digest AND c.pending=''
+             WHERE t.status='queued' ORDER BY t.due_at, t.capture_id DESC",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Makes every queued capture due.
+    pub fn hurry_tags(&self, due_at: i64) -> Result<()> {
+        self.db.execute(
+            "UPDATE capture_tags SET due_at=MIN(due_at, ?1) WHERE status='queued'",
+            [due_at],
+        )?;
+        Ok(())
+    }
+
+    /// The latest captures tagged by this model and prompt, to reuse for repeats.
+    pub fn recent_tags(&self, model: &str, prompt_version: i64) -> Result<Vec<TaggedCapture>> {
+        let mut stmt = self.db.prepare(
+            "SELECT c.width, c.height, c.ocr_text, t.tags, t.search_text, t.schema_version,
+               t.app_version, t.tagged_at, t.model, t.prompt_version, t.fingerprint
+             FROM capture_tags t JOIN captures c ON c.id=t.capture_id AND c.digest=t.digest
+             WHERE t.status='done' AND t.model=?1 AND t.prompt_version=?2
+               AND t.fingerprint IS NOT NULL
+             ORDER BY t.capture_id DESC LIMIT 300",
+        )?;
+        let rows = stmt.query_map(params![model, prompt_version], |r| {
+            Ok(TaggedCapture {
+                size: (r.get(0)?, r.get(1)?),
+                body: r.get(2)?,
+                tags: TagRecord {
+                    json: r.get(3)?,
+                    search_text: r.get(4)?,
+                    schema_version: r.get(5)?,
+                    app_version: r.get(6)?,
+                    tagged_at: r.get(7)?,
+                    model: r.get(8)?,
+                    prompt_version: r.get(9)?,
+                    fingerprint: r.get(10)?,
+                },
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Numbers of queued and tagged captures.
@@ -1137,7 +1184,7 @@ impl Library {
     pub fn set_tags(&self, id: i64, digest: &str, tags: &TagRecord) -> Result<bool> {
         Ok(self.db.execute(
             "UPDATE capture_tags SET status='done', tags=?3, search_text=?4, schema_version=?5,
-               app_version=?6, tagged_at=?7, model=?8, prompt_version=?9
+               app_version=?6, tagged_at=?7, model=?8, prompt_version=?9, fingerprint=?10
              WHERE capture_id=?1 AND digest=?2 AND status='queued'
                AND EXISTS(SELECT 1 FROM captures WHERE id=?1 AND digest=?2)",
             params![
@@ -1149,7 +1196,8 @@ impl Library {
                 tags.app_version,
                 tags.tagged_at,
                 tags.model,
-                tags.prompt_version
+                tags.prompt_version,
+                tags.fingerprint
             ],
         )? > 0)
     }
@@ -2418,6 +2466,7 @@ mod tests {
     fn tags_are_searchable_versioned_and_tied_to_the_image() {
         let dir = tempdir().unwrap();
         let mut lib = library(&dir);
+        let next = |lib: &Library| lib.queued_tags().unwrap().first().map(|row| (row.0, row.1));
         let record = |search_text: &str| TagRecord {
             json: "{}".into(),
             search_text: search_text.into(),
@@ -2426,18 +2475,19 @@ mod tests {
             tagged_at: 500,
             model: "test/model".into(),
             prompt_version: 1,
+            fingerprint: vec![1, 2],
         };
         let id = save(&mut lib, 100);
         let other = save(&mut lib, 110);
         assert_eq!(lib.untagged().unwrap().len(), 2);
         lib.queue_tags(&[id], 220).unwrap();
-        assert_eq!(lib.next_tag().unwrap(), Some((id, 220)));
+        assert_eq!(next(&lib), Some((id, 220)));
         assert_eq!(lib.untagged().unwrap().len(), 1);
 
         let digest = lib.get(id).unwrap().digest;
         assert!(!lib.set_tags(id, "outdated", &record("가격표")).unwrap());
         assert!(lib.set_tags(id, &digest, &record("다크모드 가격표 요금제 비교")).unwrap());
-        assert_eq!(lib.next_tag().unwrap(), None);
+        assert_eq!(next(&lib), None);
         assert_eq!(lib.tag_counts().unwrap(), (0, 1));
         let saved: (i64, String, i64, String, i64) = lib
             .db
@@ -2447,6 +2497,9 @@ mod tests {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .unwrap();
+        let recent = lib.recent_tags("test/model", 1).unwrap();
+        assert_eq!((recent.len(), &recent[0].tags.fingerprint[..]), (1, &[1u8, 2][..]));
+        assert!(lib.recent_tags("test/model", 2).unwrap().is_empty());
         assert_eq!(saved, (1, "0.3.0".into(), 500, "test/model".into(), 1));
 
         // Single indexed term, sentence and initials all reach tags.
@@ -2463,25 +2516,27 @@ mod tests {
         assert!(lib.search_ocr("다크모드").unwrap().is_empty());
         assert!(lib.search_ocr("다크모드 가격표").unwrap().is_empty());
         lib.queue_tags(&[id], 300).unwrap();
-        assert_eq!(lib.next_tag().unwrap(), Some((id, 300)));
+        assert_eq!(next(&lib), Some((id, 300)));
 
         // Saving an edited copy keeps the original from being sent.
         lib.save_copy(id, &bytes, &edited, 310).unwrap();
-        assert_eq!(lib.next_tag().unwrap(), None);
+        assert_eq!(next(&lib), None);
         lib.queue_tags(&[id], 320).unwrap();
-        assert_eq!(lib.next_tag().unwrap(), None);
+        assert_eq!(next(&lib), None);
 
         // The third failure is final until the capture is queued by hand.
         lib.queue_tags(&[other], 400).unwrap();
         for retry in [410, 420, 430] {
-            assert!(lib.next_tag().unwrap().is_some());
+            assert!(next(&lib).is_some());
             lib.tag_failed(other, retry).unwrap();
         }
-        assert_eq!(lib.next_tag().unwrap(), None);
+        assert_eq!(next(&lib), None);
         lib.queue_tags(&[other], 440).unwrap();
-        assert_eq!(lib.next_tag().unwrap(), Some((other, 440)));
+        assert_eq!(next(&lib), Some((other, 440)));
+        lib.hurry_tags(435).unwrap();
+        assert_eq!(next(&lib), Some((other, 435)));
         lib.cancel_queued_tags().unwrap();
-        assert_eq!(lib.next_tag().unwrap(), None);
+        assert_eq!(next(&lib), None);
 
         // Deleting a capture deletes its tags.
         let selected = HashSet::from([id, other]);

@@ -17,16 +17,25 @@ Copy-Item -LiteralPath $exe -Destination "$stage/captr.exe"
 $manifest.Package.Identity.Version = $storeVersion
 $manifest.Save("$stage/AppxManifest.xml")
 
-Add-Type -AssemblyName System.Drawing
-$icon = [Drawing.Image]::FromFile("$tauri/icons/128x128.png")
-try {
-    foreach ($size in 44, 50, 150) {
-        $name = if ($size -eq 50) { 'StoreLogo' } else { "Square${size}x${size}Logo" }
-        $bitmap = [Drawing.Bitmap]::new($icon, $size, $size)
-        try { $bitmap.Save("$assets/$name.png", [Drawing.Imaging.ImageFormat]::Png) }
-        finally { $bitmap.Dispose() }
+Copy-Item "$tauri/msix/Assets/*.png" $assets
+# Without the unplated names, Windows shrinks the taskbar icon onto a plate.
+foreach ($icon in Get-ChildItem "$assets/Square44x44Logo.targetsize-*.png") {
+    foreach ($form in 'unplated', 'lightunplated') {
+        Copy-Item -LiteralPath $icon.FullName "$assets/$($icon.BaseName)_altform-$form.png"
     }
-} finally { $icon.Dispose() }
+}
+
+# Windows finds the sized icons through an index. Keep it in one file instead of resource packages.
+$makepri = Join-Path $sdk.DirectoryName 'makepri.exe'
+$config = "$tauri/target/msix-work/priconfig.xml"
+& $makepri createconfig /cf $config /dq ko-KR /pv 10.0.0 /o
+if ($LASTEXITCODE -ne 0) { throw 'MakePri could not write its configuration.' }
+[xml]$pri = Get-Content $config -Raw
+$packaging = $pri.SelectSingleNode('/resources/packaging')
+if ($packaging) { [void]$packaging.ParentNode.RemoveChild($packaging) }
+$pri.Save($config)
+& $makepri new /pr $stage /cf $config /mn "$stage/AppxManifest.xml" /of "$stage/resources.pri" /o
+if ($LASTEXITCODE -ne 0) { throw 'MakePri failed.' }
 
 $package = "$out/Captr-$storeVersion-x64.msix"
 & $sdk.FullName pack /d $stage /p $package /o

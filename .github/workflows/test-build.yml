@@ -52,6 +52,17 @@ jobs:
         shell: bash
         run: npm run tauri build -- --target "$RUST_TARGET" --bundles "$BUNDLE" -- --locked
 
+      - name: Check the Microsoft Store package
+        shell: pwsh
+        run: |
+          ./scripts/package-msix.ps1 -Executable "src-tauri/target/$env:RUST_TARGET/release/captr.exe"
+          $makepri = (Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/makepri.exe")[-1].FullName
+          $index = (Get-ChildItem src-tauri/target/msix-work -Recurse -Filter resources.pri)[0].FullName
+          & $makepri dump /if $index /of "$env:RUNNER_TEMP/pri.xml" /o
+          $icons = Select-String -Path "$env:RUNNER_TEMP/pri.xml" -Pattern 'targetsize-\d+.*unplated'
+          if (!$icons) { throw 'The package index has no taskbar icons.' }
+          $icons | Select-Object -First 5 | ForEach-Object { $_.Line.Trim() }
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}

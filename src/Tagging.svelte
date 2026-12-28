@@ -10,6 +10,13 @@
   let message = $state('');
   let busy = $state(false);
 
+  // What a user would type, and the kind of capture it finds.
+  const examples = [
+    ['다크모드 가격표', '어두운 배경의 요금제 비교 화면'],
+    ['결제 에러 화면', '‘한도 초과’라고만 적힌 결제 실패 안내'],
+    ['피그마 시안', 'Figma에서 열어 둔 디자인'],
+  ];
+
   async function refresh() {
     const next = await invoke<TaggingStatus>('tagging_status');
     // Keep what is being typed when the queue moves on.
@@ -52,16 +59,30 @@
   });
 </script>
 
-<section class="tagging" aria-labelledby="tagging-title">
-  <h2 class="settings-section" id="tagging-title">자동 태깅</h2>
-  <p class="muted">
-    AI가 화면 유형, 색감, 서비스 이름을 태그로 달아 ‘다크모드 가격표’처럼 찾을 수 있게 해요.
-  </p>
+<section class="tagging" aria-label="자동 태깅">
   {#if status && !status.connected}
+    <h2 class="tagging-title">화면에 글자로 없는 특징으로도 찾아요</h2>
+    <p>
+      지금은 파일 이름, 앱 이름, 이미지 속 글자로 찾아요. 연결하면 AI가 캡처마다 화면 유형, 색감, 서비스 이름,
+      비슷한 말을 태그로 달아서 이런 검색도 돼요.
+    </p>
+    <dl class="tagging-examples">
+      {#each examples as [query, found] (query)}
+        <div><dt>{query}</dt><dd>{found}</dd></div>
+      {/each}
+    </dl>
+    <h3>준비할 것과 비용</h3>
     <ul class="tagging-facts">
-      <li>새로 찍거나 편집한 캡처 이미지가 2분 뒤 OpenRouter와 AI 업체로 전송돼요.</li>
+      <li>OpenRouter 계정이 필요해요. 브라우저에서 한 번 로그인하면 되고, 키를 복사할 필요는 없어요.</li>
+      <li>기본 모델은 캡처 1,000장에 약 200원이에요. 화면에 따라 다르고, 크레딧 충전 수수료는 따로예요.</li>
+      <li>비슷한 캡처는 한 번만 보내서 비용을 아껴요.</li>
+      <li>연결하지 않아도 캡처, 편집, 이미지 속 글자 검색은 그대로 쓸 수 있어요.</li>
+    </ul>
+    <h3>외부로 보내는 것</h3>
+    <ul class="tagging-facts">
+      <li>새로 찍거나 편집한 캡처 이미지를 모아 두었다가, 8장이 쌓이거나 하루가 지나면 OpenRouter와 AI 업체로
+        보내요. 찍은 뒤 10분 동안은 보내지 않아요.</li>
       <li>이미지를 보관하지 않는 업체만 쓰도록 요청해요. 처리 방식은 각 업체의 정책을 따라요.</li>
-      <li>요금은 내 OpenRouter 계정에 청구돼요. 크레딧을 미리 충전해야 할 수 있어요.</li>
     </ul>
     {#if status.connecting}
       <div class="tagging-actions">
@@ -124,9 +145,17 @@
     <p class="muted" role="status">
       태그 {status.tagged}장{status.queued ? ` · 대기 ${status.queued}장` : ''}
     </p>
+    {#if status.enabled && status.queued && !status.paused}
+      <div class="tagging-actions">
+        <span class="muted">8장이 쌓이거나 하루가 지나면 한꺼번에 보내요. 비슷한 캡처는 한 번만 보내요.</span>
+        <button class="quiet" disabled={busy} onclick={() => run(() => invoke('tagging_send_now'))}>
+          지금 태깅
+        </button>
+      </div>
+    {/if}
     {#if confirming === 'existing'}
       <div class="tagging-actions">
-        <span>기존 캡처 {status.untagged}장을 외부로 보낼까요? 장수만큼 요금이 들어요.</span>
+        <span>기존 캡처 {status.untagged}장을 외부로 보낼까요? 비슷한 캡처는 빼고 보내고, 보낸 장수만큼 요금이 들어요.</span>
         <button class="quiet" onclick={() => (confirming = null)}>취소</button>
         <button
           class="primary"
