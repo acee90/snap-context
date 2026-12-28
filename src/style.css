@@ -785,21 +785,66 @@ footer > span {
 .intro + .settings-group {
   margin-top: 4px;
 }
-.settings-section {
-  margin-top: 26px;
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
 .tagging {
   font-size: 12px;
   line-height: 1.55;
 }
+.settings-tabs {
+  display: flex;
+  gap: 18px;
+  margin: 14px 0 18px;
+  border-bottom: 1px solid var(--line);
+}
+.settings-tabs button {
+  margin-bottom: -1px;
+  padding: 8px 2px;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+  font-size: 13px;
+  font-weight: 600;
+}
+.settings-tabs button:hover {
+  color: var(--ink);
+}
+.settings-tabs button[aria-selected='true'] {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
 .tagging > p {
   margin: 6px 0 0;
 }
+.tagging-title {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.tagging h3 {
+  margin: 18px 0 0;
+  font-size: 12px;
+  font-weight: 700;
+}
+.tagging-examples {
+  margin: 12px 0 0;
+  padding: 4px 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.tagging-examples > div {
+  display: flex;
+  gap: 12px;
+  padding: 6px 0;
+}
+.tagging-examples dt {
+  flex: 0 0 104px;
+  color: var(--accent);
+  font-weight: 650;
+}
+.tagging-examples dd {
+  margin: 0;
+}
 .tagging-facts {
-  margin: 12px 0;
+  margin: 6px 0 12px;
   padding-left: 17px;
 }
 .tagging-facts li + li {

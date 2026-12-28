@@ -33,6 +33,25 @@
     app = Object.fromEntries(actions.map((a) => [a.id, a.common ? current[a.id] : a.def]));
   });
 
+  const tabs = [
+    { id: 'shortcuts', label: '단축키' },
+    { id: 'tagging', label: '자동 태깅' },
+  ] as const;
+  let tab = $state<(typeof tabs)[number]['id']>('shortcuts');
+  function show(id: typeof tab) {
+    tab = id;
+    recording = null;
+    message = '';
+  }
+  function moveTab(e: KeyboardEvent) {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const step = e.key === 'ArrowRight' ? 1 : -1;
+    const at = tabs.findIndex((t) => t.id === tab);
+    show(tabs[(at + step + tabs.length) % tabs.length].id);
+    document.getElementById('settings-tab-' + tab)?.focus();
+  }
+
   const isGlobal = (id: string): id is keyof Keys => id === 'capture' || id === 'history';
   const listed = actions.filter((a) => a.common);
   const groups = scopes
@@ -127,9 +146,35 @@
 <section class="settings">
   <button class="back" onclick={close}><ArrowLeft size={15} /> 최근 캡처</button>
   <h1>설정</h1>
-  <Tagging />
+  <div class="settings-tabs" role="tablist" aria-label="설정 구분">
+    {#each tabs as t (t.id)}
+      <button
+        id={'settings-tab-' + t.id}
+        role="tab"
+        aria-selected={tab === t.id}
+        aria-controls={'settings-panel-' + t.id}
+        tabindex={tab === t.id ? 0 : -1}
+        onclick={() => show(t.id)}
+        onkeydown={moveTab}>{t.label}</button
+      >
+    {/each}
+  </div>
 
-  <h2 class="settings-section">단축키</h2>
+  <!-- Both stay mounted, so switching keeps unsaved shortcuts and a login in progress. -->
+  <div
+    id="settings-panel-tagging"
+    role="tabpanel"
+    aria-labelledby="settings-tab-tagging"
+    hidden={tab !== 'tagging'}
+  >
+    <Tagging />
+  </div>
+  <div
+    id="settings-panel-shortcuts"
+    role="tabpanel"
+    aria-labelledby="settings-tab-shortcuts"
+    hidden={tab !== 'shortcuts'}
+  >
   <p class="muted intro">
     항목을 누르고 사용할 키를 입력하세요. 취소하려면 Esc를 누르세요.
   </p>
@@ -190,5 +235,6 @@
     <button class="primary" disabled={recording !== null || saving} onclick={save}
       ><Check size={15} /> 저장</button
     >
+  </div>
   </div>
 </section>
