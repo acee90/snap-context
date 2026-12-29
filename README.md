@@ -87,7 +87,9 @@ bash -c "$installer"
   <img src="docs/history.png" width="360" alt="Captr 최근 캡처에서 이미지 두 장을 선택한 화면">
 </p>
 
-새 캡처는 Mac에서 **데스크탑**, Windows·Linux에서 **그림 → Screenshots** 폴더에 PNG로 저장됩니다. 보관 폴더는 **그림 → Captr → Archive**입니다. 기존 **그림 → SnapContext** 폴더가 있으면 이전 파일과 보관 폴더를 그대로 사용합니다. 30일이 지나면 휴지통으로 이동하므로 계속 쓰고 싶은 이미지는 최근 캡처에서 선택한 뒤 **보관**을 눌러 주세요. [전체 릴리스 및 변경 사항](https://github.com/acee90/snap-context/releases)
+새 캡처는 Mac에서 **데스크탑**, Windows·Linux에서 **그림 → Screenshots** 폴더에 PNG로 저장됩니다. 찍은 지 하루가 지나거나 최근 5장을 넘긴 캡처는 **그림 → Captr → Archive** 폴더로 옮겨집니다. 기존 **그림 → SnapContext** 폴더가 있으면 이전 파일과 Archive 폴더를 그대로 사용합니다.
+
+캡처는 30일이 지나면 자동으로 휴지통으로 이동합니다. 계속 쓰고 싶은 이미지는 최근 캡처에서 선택한 뒤 **보관**을 눌러 주세요. 보관한 캡처는 자동 삭제되지 않으며, 검색창 아래 **보관** 필터로 모아 볼 수 있습니다. 보관을 해제하면 그때부터 30일 뒤에 삭제됩니다. [전체 릴리스 및 변경 사항](https://github.com/acee90/snap-context/releases)
 
 디자인 시안은 [미리보기 HTML](docs/ui-preview.html)과 [비교 영상](docs/ui-comparison.gif)에서 확인할 수 있습니다.
 

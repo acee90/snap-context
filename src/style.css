@@ -298,6 +298,51 @@ kbd {
   opacity: 0;
   cursor: pointer;
 }
+.library-filter {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px var(--gutter) 0;
+}
+.library-filter p {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: right;
+  word-break: keep-all;
+}
+.filter-tabs {
+  flex: none;
+  display: flex;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--toolbar);
+}
+.filter-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 5px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.filter-tabs button:hover {
+  color: var(--ink);
+}
+.filter-tabs button[aria-pressed='true'] {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: 0 1px 2px #253f6324;
+}
+.filter-tabs button span {
+  font-variant-numeric: tabular-nums;
+}
 .collection-wrap {
   position: relative;
   flex: 1;
