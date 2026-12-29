@@ -1183,6 +1183,11 @@ footer > span {
   stroke: #4da3ff;
   stroke-width: 3;
 }
+.snap-point {
+  stroke: #4da3ff;
+  stroke-width: 11;
+  stroke-linecap: round;
+}
 .dimensions,
 .capture-hint {
   color: var(--surface);
