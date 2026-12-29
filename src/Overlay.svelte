@@ -47,6 +47,8 @@
   );
   const edges = $derived(frame?.windows.map((w) => w.rect) ?? []);
   const end = $derived(mode === 'region' && start && cursor ? corner(cursor, start) : null);
+  // Where a drag would start, shown before the button goes down.
+  const aim = $derived(mode === 'region' && !start && !busy && cursor ? corner(cursor) : null);
   function corner(p: Point, from?: Point): Snapped {
     return free ? loose(p) : snap(p, edges, { w: innerWidth, h: innerHeight }, from);
   }
@@ -209,8 +211,8 @@
   }
   function key(e: KeyboardEvent) {
     if (!frame || busy || e.isComposing) return;
-    if (e.key === 'Alt' && start) {
-      // Keep Windows from moving the focus to the window menu during a drag.
+    if (e.key === 'Alt' && mode === 'region') {
+      // Keep Windows from moving the focus to the window menu.
       e.preventDefault();
       free = true;
       return;
@@ -261,6 +263,9 @@
       onpointerdown={down}
       onpointermove={move}
       onpointerup={up}
+      onpointerleave={() => {
+        if (mode === 'region' && !start) cursor = null;
+      }}
       onpointercancel={() => {
         start = null;
         path = [];
@@ -313,6 +318,20 @@
                   vector-effect="non-scaling-stroke"
                 />{/if}
             {/each}
+          {:else if aim && (aim.onX || aim.onY)}
+            {@const [x, y] = [aim.x * 1000, aim.y * 1000]}
+            {@const [dx, dy] = [60000 / innerWidth, 60000 / innerHeight]}
+            {#if aim.onX}<path
+                class="snapped"
+                d="M{x} {y - dy}v{dy * 2}"
+                vector-effect="non-scaling-stroke"
+              />{/if}
+            {#if aim.onY}<path
+                class="snapped"
+                d="M{x - dx} {y}h{dx * 2}"
+                vector-effect="non-scaling-stroke"
+              />{/if}
+            <path class="snap-point" d="M{x} {y}h0" vector-effect="non-scaling-stroke" />
           {:else if path.length > 1}<polyline
               points={path.map((p) => p.x * 1000 + ',' + p.y * 1000).join(' ')}
               fill="none"

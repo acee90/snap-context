@@ -1,6 +1,10 @@
 import type { Point, Rect } from './api';
 
-/** How close the pointer must be to an edge to stick to it, in CSS pixels. */
+/**
+ * How close the pointer must be to an edge to stick to it, in CSS pixels. The first corner reaches
+ * further, because the picker shows where it will land before the button goes down.
+ */
+const FIRST_REACH = 10;
 const REACH = 6;
 
 export interface Snapped extends Point {
@@ -17,8 +21,9 @@ export const loose = (p: Point): Snapped => ({ x: p.x, y: p.y, onX: false, onY: 
  * An edge that `from` already sits on is ignored, so a selection cannot collapse onto it.
  */
 export function snap(p: Point, windows: Rect[], view: { w: number; h: number }, from?: Point): Snapped {
-  const x = nearest(p.x, p.y, REACH / view.w, REACH / view.h, from?.x, windows, across);
-  const y = nearest(p.y, p.x, REACH / view.h, REACH / view.w, from?.y, windows, down);
+  const reach = from ? REACH : FIRST_REACH;
+  const x = nearest(p.x, p.y, reach / view.w, reach / view.h, from?.x, windows, across);
+  const y = nearest(p.y, p.x, reach / view.h, reach / view.w, from?.y, windows, down);
   return { x: x ?? p.x, y: y ?? p.y, onX: x !== null, onY: y !== null };
 }
 
