@@ -19,6 +19,7 @@
     PenLine,
     Trash2,
     ChevronRight,
+    ExternalLink,
     Keyboard,
     Image as ImageIcon,
   } from '@lucide/svelte';
@@ -60,7 +61,8 @@
 
   let shots = $state<Capture[]>([]),
     selection = $state<number[]>([]),
-    query = $state('');
+    query = $state(''),
+    keptOnly = $state(false);
   const selected = $derived(new Set(selection));
   let gridSize = $state<GridSize>('medium');
   let collection = $state<HTMLDivElement>();
@@ -159,7 +161,11 @@
     shots = items;
     loaded = true;
     const available = new Set(items.map(item => item.id));
-    selection = selection.filter(id => available.has(id));
+    // An item that leaves the kept view must not stay selected out of sight.
+    const visible = keptOnly
+      ? new Set(items.filter(item => item.deleteAt === null).map(item => item.id))
+      : available;
+    selection = selection.filter(id => visible.has(id));
     if (!selection.length) closeContextMenu();
     if (renaming && !available.has(renaming.id)) renaming = null;
     if (query.trim()) {
@@ -172,6 +178,7 @@
     if (ids.length) {
       const id = ids[0];
       query = '';
+      keptOnly = false;
       selection = ids;
       selectionAnchor = id;
       await tick();
@@ -224,8 +231,9 @@
   });
   const filtered = $derived.by(() => {
     const needle = query.trim().toLocaleLowerCase();
-    if (!needle) return shots;
-    return shots.filter((s) => {
+    const scope = keptOnly ? shots.filter((s) => s.deleteAt === null) : shots;
+    if (!needle) return scope;
+    return scope.filter((s) => {
       const d = new Date(s.createdAt * 1000);
       const date = [
         d.getFullYear(),
@@ -251,10 +259,16 @@
     }
     return Array.from(map.entries());
   });
+  const keptCount = $derived(shots.filter((s) => s.deleteAt === null).length);
   const allKept = $derived(
     selection.length > 0 && shots.every((s) => !selected.has(s.id) || s.deleteAt === null),
   );
   const keepLabel = $derived(allKept ? '보관 해제' : '보관');
+  const keepHint = $derived(
+    allKept
+      ? '보관을 해제하면 30일 뒤 휴지통으로 이동해요'
+      : '보관하면 30일이 지나도 자동으로 삭제되지 않아요',
+  );
   const KeepIcon = $derived(allKept ? BookmarkCheck : Bookmark);
 
   function setGridSize(size: GridSize) {
@@ -264,6 +278,12 @@
     } catch {
       // Keep the chosen size for this session.
     }
+  }
+  function showKept(value: boolean) {
+    if (keptOnly === value) return;
+    keptOnly = value;
+    clearSelection();
+    collection?.scrollTo({ top: 0 });
   }
   function clearSelection() {
     selection = [];
@@ -461,7 +481,7 @@
       await run(async () => {
         await invoke('set_capture_kept', { ids, kept });
         await refresh();
-      }, kept ? `${ids.length}장을 보관했어요.` : '보관을 해제했어요. 30일 뒤 자동으로 삭제돼요.');
+      }, kept ? `${ids.length}장을 보관했어요. 자동으로 삭제되지 않아요.` : '보관을 해제했어요. 30일 뒤 자동으로 삭제돼요.');
     } finally {
       saving = false;
     }
@@ -595,6 +615,10 @@
   function openEditor(item: Capture) {
     closeContextMenu(false);
     void run(() => invoke('open_preview', { ids: [item.id], edit: true }));
+  }
+  function openExternally(item: Capture) {
+    closeContextMenu(false);
+    void run(() => invoke('open_capture', { id: item.id }));
   }
   function captureAt(target: Element) {
     const id = Number(target.closest<HTMLElement>('[data-capture-id]')?.dataset.captureId);
@@ -845,6 +869,15 @@
         {prefs.warning}<ChevronRight size={14} />
       </button>
     {/if}
+    <div class="library-filter">
+      <div class="filter-tabs" role="group" aria-label="캡처 필터">
+        <button aria-pressed={!keptOnly} onclick={() => showKept(false)}>전체</button>
+        <button aria-pressed={keptOnly} title="보관한 캡처만 보기" onclick={() => showKept(true)}>
+          <Bookmark size={12} aria-hidden="true" /> 보관{#if keptCount}<span>{keptCount}</span>{/if}
+        </button>
+      </div>
+      <p>{keptOnly ? '보관한 캡처는 자동 삭제되지 않아요' : '30일 뒤 자동 삭제 · 보관하면 계속 남아요'}</p>
+    </div>
     <div class="collection-wrap">
       <div
         class="collection"
@@ -858,7 +891,7 @@
           if (!(e.target instanceof Element) || e.target.closest('.check, .rename-form')) return;
           if (e.ctrlKey || e.metaKey || e.shiftKey) return;
           const item = captureAt(e.target);
-          if (item) void run(() => invoke('open_capture', { id: item.id }));
+          if (item) openEditor(item);
         }}
         onpointerdown={startMarquee}
         onpointermove={moveMarquee}
@@ -889,11 +922,24 @@
               <dd>미리보기에서 텍스트 복사</dd>
             </dl>
           </div>
+        {:else if keptOnly && !keptCount}
+          <div class="empty">
+            <div class="empty-mark" aria-hidden="true">
+              <Bookmark size={25} strokeWidth={1.5} />
+            </div>
+            <h2>보관한 캡처가 없어요</h2>
+            <p>캡처는 30일이 지나면 휴지통으로 이동해요.<br />계속 두고 싶은 캡처는 선택한 뒤 <strong>보관</strong>을 누르세요.</p>
+            <button class="link" onclick={() => showKept(false)}>전체 캡처 보기</button>
+          </div>
         {:else if !filtered.length}
           <div class="empty">
             <Search size={28} />
-            <h2>검색 결과가 없어요</h2>
-            <button class="link" onclick={() => (query = '')}>전체 캡처 보기</button>
+            <h2>{keptOnly ? '보관한 캡처 중에는 없어요' : '검색 결과가 없어요'}</h2>
+            <button class="link" onclick={() => {
+              // Widen one step at a time: a search inside the kept view continues over everything.
+              if (keptOnly) showKept(false);
+              else query = '';
+            }}>{keptOnly ? '전체 캡처에서 검색' : '전체 캡처 보기'}</button>
           </div>
         {:else}
           {#each groups as [label, items] (label)}
@@ -920,7 +966,7 @@
                     <div class="image-wrap">
                       <button
                         class="thumb"
-                        title="클릭해 선택 · Ctrl(⌘)+클릭으로 여러 장 선택 · 두 번 클릭해 기본 앱에서 열기 · Space로 미리보기 · E로 주석 편집 · T로 텍스트 복사 · F2로 이름 변경 · 끌어 첨부"
+                        title="클릭해 선택 · Ctrl(⌘)+클릭으로 여러 장 선택 · 두 번 클릭하거나 E로 주석 편집 · Space로 미리보기 · T로 텍스트 복사 · F2로 이름 변경 · 끌어 첨부"
                         aria-label={item.name + ' 선택'}
                         aria-pressed={selected.has(item.id)}
                         aria-keyshortcuts={ariaKeys('history.preview', 'history.edit', 'history.copyText', 'history.rename')}
@@ -1061,7 +1107,7 @@
             <PenLine size={14} /> 주석 편집
           </button>
         {/if}
-        <button class="mini-action keep-action" disabled={saving} onclick={toggleKeep}>
+        <button class="mini-action keep-action" disabled={saving} title={keepHint} onclick={toggleKeep}>
           <KeepIcon size={14} /> {keepLabel}
         </button>
         <button
@@ -1076,7 +1122,7 @@
           <FolderOpen size={15} /> 캡처 폴더
         </button>
         {#if filtered.length}
-          <span class="history-total">{query.trim() ? '검색 결과' : '전체'} {filtered.length}장</span>
+          <span class="history-total">{query.trim() ? '검색 결과' : keptOnly ? '보관' : '전체'} {filtered.length}장</span>
         {:else}
           <button class="folder" onclick={() => (settings = !settings)}>
             <Keyboard size={15} /> 단축키
@@ -1109,6 +1155,10 @@
         }}><PenLine size={14} /><span>주석 편집</span><kbd class="menu-kbd">{keyLabel('history.edit')}</kbd></button>
         <button role="menuitem" tabindex="-1" onclick={() => {
           const target = shots.find((s) => s.id === selection[0]);
+          if (target) openExternally(target);
+        }}><ExternalLink size={14} /><span>기본 앱으로 열기</span></button>
+        <button role="menuitem" tabindex="-1" onclick={() => {
+          const target = shots.find((s) => s.id === selection[0]);
           closeContextMenu(false);
           if (target) void startRename(target);
         }}><Pencil size={14} /><span>이름 변경</span><kbd class="menu-kbd">{keyLabel('history.rename')}</kbd></button>
@@ -1117,7 +1167,7 @@
           <PenLine size={14} />{selection.length}장 주석 편집<kbd class="menu-kbd">{keyLabel('history.edit')}</kbd>
         </button>
       {/if}
-      <button role="menuitem" tabindex="-1" onclick={() => {
+      <button role="menuitem" tabindex="-1" title={keepHint} onclick={() => {
         closeContextMenu(true);
         void toggleKeep();
       }}><KeepIcon size={14} /> {keepLabel}</button>
