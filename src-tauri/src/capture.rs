@@ -391,12 +391,7 @@ impl Frame {
             }
         };
         let (width, height) = (self.info.width, self.info.height);
-        let (x, y) = (
-            (rect.x * width as f64).floor() as u32,
-            (rect.y * height as f64).floor() as u32,
-        );
-        let w = (((rect.x + rect.w) * width as f64).ceil() as u32).min(width) - x;
-        let h = (((rect.y + rect.h) * height as f64).ceil() as u32).min(height) - y;
+        let (x, y, w, h) = crop(rect, width, height);
         ensure!(w > 0 && h > 0, "영역을 드래그하세요.");
         #[cfg(target_os = "macos")]
         let source = image::load_from_memory(&self.preview)?.into_rgba8();
@@ -438,6 +433,22 @@ impl Frame {
             app: subject.map_or_else(String::new, |t| t.app.clone()),
         })
     }
+}
+
+/// The pixels a selection touches, as x, y, width and height.
+fn crop(rect: Rect, width: u32, height: u32) -> (u32, u32, u32, u32) {
+    // A corner on a window edge is a whole pixel. Fractions carry it slightly off, which must
+    // not add a row or column from outside the window.
+    const NOISE: f64 = 1e-6;
+    let first = |v: f64, size: u32| (v * size as f64 + NOISE).floor() as u32;
+    let last = |v: f64, size: u32| ((v * size as f64 - NOISE).ceil() as u32).min(size);
+    let (x, y) = (first(rect.x, width), first(rect.y, height));
+    (
+        x,
+        y,
+        last(rect.x + rect.w, width).saturating_sub(x),
+        last(rect.y + rect.h, height).saturating_sub(y),
+    )
 }
 
 // Subtract frontmost windows before measuring the windows behind them.
@@ -569,6 +580,23 @@ mod tests {
             dominant_window(&windows, region, |r| r.w * r.h).unwrap().id,
             3
         );
+    }
+
+    #[test]
+    fn selection_on_window_edges_crops_exactly_that_window() {
+        for size in [1366, 1920, 2560, 3440] {
+            for left in 0..size - 1 {
+                for right in [left + 1, (left + 641).min(size), size] {
+                    let (a, b) = (left as f64 / size as f64, right as f64 / size as f64);
+                    let rect = Rect { x: a, y: a, w: b - a, h: b - a };
+                    let n = right - left;
+                    assert_eq!(crop(rect, size, size), (left, left, n, n));
+                }
+            }
+        }
+        // Anywhere else, a partly covered pixel still counts.
+        let rect = Rect { x: 0.15, y: 0.1, w: 0.1, h: 0.25 };
+        assert_eq!(crop(rect, 10, 10), (1, 1, 2, 3));
     }
 
     #[test]

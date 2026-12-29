@@ -3,10 +3,14 @@
   import { Scan, AppWindow, Monitor, Lasso, X } from '@lucide/svelte';
   import { invoke, listen, type Mode, type Frame, type Point, type Rect } from './api';
   import { keyLabel, matches } from './keymap.svelte';
+  import { loose, snap, type Snapped } from './snap';
   let frame = $state<Frame | null>(null),
     preview = $state(''),
     mode = $state<Mode>('region');
-  let start = $state<Point | null>(null),
+  // `pressed` and `cursor` follow the pointer; `start` and `end` are the corners after snapping.
+  let pressed = $state<Point | null>(null),
+    start = $state<Snapped | null>(null),
+    free = $state(false),
     cursor = $state<Point | null>(null),
     path = $state<Point[]>([]);
   let busy = $state(false),
@@ -41,21 +45,26 @@
         cursor.y < w.rect.y + w.rect.h,
     ),
   );
+  const edges = $derived(frame?.windows.map((w) => w.rect) ?? []);
+  const end = $derived(mode === 'region' && start && cursor ? corner(cursor, start) : null);
+  function corner(p: Point, from?: Point): Snapped {
+    return free ? loose(p) : snap(p, edges, { w: innerWidth, h: innerHeight }, from);
+  }
   const rect = $derived.by((): Rect | null => {
     if (mode === 'window') return hovered?.rect ?? null;
-    if (mode === 'region' && start && cursor)
+    if (start && end)
       return {
-        x: Math.min(start.x, cursor.x),
-        y: Math.min(start.y, cursor.y),
-        w: Math.abs(cursor.x - start.x),
-        h: Math.abs(cursor.y - start.y),
+        x: Math.min(start.x, end.x),
+        y: Math.min(start.y, end.y),
+        w: Math.abs(end.x - start.x),
+        h: Math.abs(end.y - start.y),
       };
     return null;
   });
   const message = $derived(
     hint ||
       (mode === 'region'
-        ? '드래그해서 영역 선택'
+        ? '드래그해서 영역 선택 · 창 테두리에 붙어요'
         : mode === 'window'
           ? hovered?.title || hovered?.app || '캡처할 창 클릭'
           : mode === 'screen'
@@ -64,6 +73,7 @@
   );
   function reset() {
     start = null;
+    free = false;
     path = [];
     cursor = null;
     busy = false;
@@ -163,12 +173,15 @@
       else hint = '이 위치에 선택할 창이 없어요.';
       return;
     }
-    start = cursor;
+    free = e.altKey;
+    pressed = cursor;
+    start = mode === 'region' ? corner(cursor) : loose(cursor);
     path = mode === 'freeform' ? [cursor] : [];
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
   }
   function move(e: PointerEvent) {
     cursor = point(e);
+    free = e.altKey;
     if (mode === 'freeform' && start && path.length < 16383) {
       const samples = e.getCoalescedEvents?.() ?? [];
       for (const sample of samples.slice(0, 16382 - path.length)) path.push(point(sample));
@@ -177,24 +190,31 @@
   }
   function up(e: PointerEvent) {
     if (!start || busy) return;
-    const end = point(e);
+    cursor = point(e);
+    free = e.altKey;
     if (mode === 'region') {
-      const r = {
-        x: Math.min(start.x, end.x),
-        y: Math.min(start.y, end.y),
-        w: Math.abs(end.x - start.x),
-        h: Math.abs(end.y - start.y),
-      };
-      if (r.w * innerWidth >= 1 && r.h * innerHeight >= 1) void finish({ mode, rect: r });
+      // Snapping can move the corners apart, so a plain click must not count as a drag.
+      const dragged =
+        pressed &&
+        Math.abs(cursor.x - pressed.x) * innerWidth >= 1 &&
+        Math.abs(cursor.y - pressed.y) * innerHeight >= 1;
+      if (dragged && rect && rect.w * innerWidth >= 1 && rect.h * innerHeight >= 1)
+        void finish({ mode, rect: { ...rect } });
       else hint = '드래그해서 영역을 지정하세요.';
     } else if (mode === 'freeform' && path.length >= 3) {
-      void finish({ mode, points: [...path, end] });
+      void finish({ mode, points: [...path, cursor] });
     }
     start = null;
     path = [];
   }
   function key(e: KeyboardEvent) {
     if (!frame || busy || e.isComposing) return;
+    if (e.key === 'Alt' && start) {
+      // Keep Windows from moving the focus to the window menu during a drag.
+      e.preventDefault();
+      free = true;
+      return;
+    }
     const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
     if (e.key === 'Escape' && plain) {
       e.preventDefault();
@@ -223,7 +243,14 @@
   }
 </script>
 
-<svelte:window onkeydown={key} />
+<svelte:window
+  onkeydown={key}
+  onkeyup={(e) => {
+    if (e.key !== 'Alt' || !free) return;
+    e.preventDefault();
+    free = false;
+  }}
+/>
 {#if frame}
   <div class="overlay" class:mac={frame.mac}>
     <img class="frozen" src={preview} bind:this={background} alt="" draggable="false" />
@@ -274,6 +301,18 @@
               stroke-width="1.5"
               vector-effect="non-scaling-stroke"
             />
+            {#each [start, end] as c}
+              {#if c?.onX}<path
+                  class="snapped"
+                  d="M{c.x * 1000} {rect.y * 1000}v{rect.h * 1000}"
+                  vector-effect="non-scaling-stroke"
+                />{/if}
+              {#if c?.onY}<path
+                  class="snapped"
+                  d="M{rect.x * 1000} {c.y * 1000}h{rect.w * 1000}"
+                  vector-effect="non-scaling-stroke"
+                />{/if}
+            {/each}
           {:else if path.length > 1}<polyline
               points={path.map((p) => p.x * 1000 + ',' + p.y * 1000).join(' ')}
               fill="none"
@@ -315,7 +354,7 @@
         </div>
         <div class="capture-hint">
           <span class="capture-hint-message">{message}</span>
-          <span class="capture-hint-shortcuts">{keyLabel('overlay.hideTools')} 도구 숨기기 · Esc 취소</span>
+          <span class="capture-hint-shortcuts">{mode === 'region' ? (frame.mac ? '⌥' : 'Alt') + ' 자석 끄기 · ' : ''}{keyLabel('overlay.hideTools')} 도구 숨기기 · Esc 취소</span>
         </div>
       </div>
     {/if}
