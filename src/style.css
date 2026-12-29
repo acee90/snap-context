@@ -1178,6 +1178,11 @@ footer > span {
 .selection-shade {
   fill: #14253c5c;
 }
+.snapped {
+  fill: none;
+  stroke: #4da3ff;
+  stroke-width: 3;
+}
 .dimensions,
 .capture-hint {
   color: var(--surface);
