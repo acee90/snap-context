@@ -19,6 +19,7 @@
     PenLine,
     Trash2,
     ChevronRight,
+    ExternalLink,
     Keyboard,
     Image as ImageIcon,
   } from '@lucide/svelte';
@@ -596,6 +597,10 @@
     closeContextMenu(false);
     void run(() => invoke('open_preview', { ids: [item.id], edit: true }));
   }
+  function openExternally(item: Capture) {
+    closeContextMenu(false);
+    void run(() => invoke('open_capture', { id: item.id }));
+  }
   function captureAt(target: Element) {
     const id = Number(target.closest<HTMLElement>('[data-capture-id]')?.dataset.captureId);
     return shots.find((item) => item.id === id);
@@ -858,7 +863,7 @@
           if (!(e.target instanceof Element) || e.target.closest('.check, .rename-form')) return;
           if (e.ctrlKey || e.metaKey || e.shiftKey) return;
           const item = captureAt(e.target);
-          if (item) void run(() => invoke('open_capture', { id: item.id }));
+          if (item) openEditor(item);
         }}
         onpointerdown={startMarquee}
         onpointermove={moveMarquee}
@@ -920,7 +925,7 @@
                     <div class="image-wrap">
                       <button
                         class="thumb"
-                        title="클릭해 선택 · Ctrl(⌘)+클릭으로 여러 장 선택 · 두 번 클릭해 기본 앱에서 열기 · Space로 미리보기 · E로 주석 편집 · T로 텍스트 복사 · F2로 이름 변경 · 끌어 첨부"
+                        title="클릭해 선택 · Ctrl(⌘)+클릭으로 여러 장 선택 · 두 번 클릭하거나 E로 주석 편집 · Space로 미리보기 · T로 텍스트 복사 · F2로 이름 변경 · 끌어 첨부"
                         aria-label={item.name + ' 선택'}
                         aria-pressed={selected.has(item.id)}
                         aria-keyshortcuts={ariaKeys('history.preview', 'history.edit', 'history.copyText', 'history.rename')}
@@ -1107,6 +1112,10 @@
           const target = shots.find((s) => s.id === selection[0]);
           if (target) openEditor(target);
         }}><PenLine size={14} /><span>주석 편집</span><kbd class="menu-kbd">{keyLabel('history.edit')}</kbd></button>
+        <button role="menuitem" tabindex="-1" onclick={() => {
+          const target = shots.find((s) => s.id === selection[0]);
+          if (target) openExternally(target);
+        }}><ExternalLink size={14} /><span>기본 앱으로 열기</span></button>
         <button role="menuitem" tabindex="-1" onclick={() => {
           const target = shots.find((s) => s.id === selection[0]);
           closeContextMenu(false);
