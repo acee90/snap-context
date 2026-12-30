@@ -342,14 +342,23 @@
   }}
 />
 {#snippet actions(mac: boolean)}
-  <button class="pick-side" title="아무것도 남기지 않고 닫기" onclick={cancel}>
-    <X size={16} aria-hidden="true" />취소<small>Esc</small>
+  <!-- Icons only, so the name and key show at once on hover instead of a slow native tooltip. -->
+  <button class="pick-side" aria-label="취소" data-tip="취소  Esc" onclick={cancel}>
+    <X size={20} aria-hidden="true" />
   </button>
-  <button class="shutter" title="저장하고 오른쪽 아래에 미리보기 표시" onclick={() => finish(true)}>
-    <span>캡처<small>Enter</small></span>
-  </button>
-  <button class="pick-side" title="저장하지 않고 클립보드에만 복사" onclick={() => finish(false)}>
-    <Copy size={15} aria-hidden="true" />복사<small>{mac ? '⌘C' : 'Ctrl+C'}</small>
+  <button
+    class="shutter"
+    aria-label="캡처"
+    data-tip="캡처  Enter"
+    onclick={() => finish(true)}><span></span></button
+  >
+  <button
+    class="pick-side"
+    aria-label="클립보드에만 복사"
+    data-tip={'복사만  ' + (mac ? '⌘C' : 'Ctrl+C')}
+    onclick={() => finish(false)}
+  >
+    <Copy size={18} aria-hidden="true" />
   </button>
 {/snippet}
 {#if frame}
@@ -458,6 +467,7 @@
     {#if bar && !busy}
       <div
         class="pick-bar"
+        class:tips-above={bar.top + barHeight + 48 > innerHeight}
         role="group"
         aria-label="선택한 영역"
         bind:offsetWidth={barWidth}

@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { Image as ImageIcon, PenLine, Trash2 } from '@lucide/svelte';
+  import { Check, Image as ImageIcon, PenLine, Trash2 } from '@lucide/svelte';
   import { invoke, listen, type Capture, type Toast } from './api';
 
   let item = $state<Capture | null>(null);
+  let copied = $state(false);
   let url = $state('');
   let busy = $state(false);
   let error = $state('');
@@ -70,11 +71,11 @@
     let newest = 0;
     let mounted = true;
 
-    async function display({ revision, item: next }: Toast) {
-      if (!next || revision <= newest || !mounted) return;
+    async function display({ revision, item: next, copied: note }: Toast) {
+      if (!(next || note) || revision <= newest || !mounted) return;
       newest = revision;
       let loaded = '';
-      try {
+      if (next) try {
         const bytes = await invoke<ArrayBuffer>('thumbnail', { id: next.id });
         loaded = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
         const image = new Image();
@@ -91,6 +92,7 @@
       const old = url;
       url = loaded;
       item = next;
+      copied = note;
       error = '';
       hovering = false;
       await tick();
@@ -109,7 +111,11 @@
   });
 </script>
 
-{#if item}
+{#if copied}
+  <p class="toast-tray toast-copied" role="status">
+    <Check size={16} aria-hidden="true" />클립보드에 복사했어요
+  </p>
+{:else if item}
   <div
     class="toast-tray"
     role="group"
@@ -118,6 +124,7 @@
     onpointermove={() => hover(true)}
     onpointerleave={() => hover(false)}
   >
+    <p class="toast-done" role="status"><Check size={13} aria-hidden="true" />캡처하고 복사했어요</p>
     <button
       class="toast-image"
       aria-label={item.name + ' 최근 캡처에서 보기'}
