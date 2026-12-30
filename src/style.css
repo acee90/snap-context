@@ -1282,6 +1282,9 @@ footer > span {
   padding: 4px;
   box-shadow: 0 4px 14px #14253c33;
 }
+.overlay > .pick-bar {
+  position: absolute;
+}
 .modebar button {
   display: inline-flex;
   align-items: center;

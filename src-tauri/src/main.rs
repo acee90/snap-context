@@ -720,7 +720,14 @@ fn cancel_capture(app: AppHandle, token: u64) -> Ui<()> {
     Ok(())
 }
 
-fn finish(app: &AppHandle, label: &str, token: u64, selection: Selection) -> Result<()> {
+/// Copies the selection, and with `save` also keeps it as a capture and shows it bottom-right.
+fn finish(
+    app: &AppHandle,
+    label: &str,
+    token: u64,
+    selection: Selection,
+    save: bool,
+) -> Result<()> {
     let state = app.state::<Desktop>();
     let frame = {
         let mut stage = state.stage.lock();
@@ -743,12 +750,14 @@ fn finish(app: &AppHandle, label: &str, token: u64, selection: Selection) -> Res
         let monitor = frame.monitor.clone();
         let mode = selection.mode();
         let shot = frame.finish(selection)?;
-        let id = {
-            let mut library = state.library.lock();
-            let id = library.save(&shot.pixels, &shot.title, &shot.app, now())?;
-            library.settings(&[("mode", mode)])?;
-            id
-        };
+        state.library.lock().settings(&[("mode", mode)])?;
+        if !save {
+            return copy_pixels(&state, &shot.pixels).context("클립보드에 복사하지 못했습니다.");
+        }
+        let id = state
+            .library
+            .lock()
+            .save(&shot.pixels, &shot.title, &shot.app, now())?;
         app.emit_to("main", "library-changed", ())?;
         let _ = state.ocr_tx.send(id);
         cleanup(app)?;
@@ -772,16 +781,25 @@ fn finish(app: &AppHandle, label: &str, token: u64, selection: Selection) -> Res
     result
 }
 
+/// Only one screen holds the selection, and its window needs the focus for Enter and Ctrl+C.
+#[tauri::command]
+fn pick_capture(app: AppHandle, w: WebviewWindow, token: u64) -> Ui<()> {
+    app.emit("capture-picked", (token, w.label()))?;
+    w.set_focus()?;
+    Ok(())
+}
+
 #[tauri::command]
 async fn finish_capture(
     app: AppHandle,
     w: WebviewWindow,
     token: u64,
     selection: Selection,
+    save: bool,
 ) -> Ui<()> {
     let result = tauri::async_runtime::spawn_blocking({
         let app = app.clone();
-        move || finish(&app, w.label(), token, selection)
+        move || finish(&app, w.label(), token, selection, save)
     })
     .await?;
     if let Err(e) = result {
@@ -1465,6 +1483,7 @@ fn main() {
             reveal_capture,
             set_capture_mode,
             cancel_capture,
+            pick_capture,
             finish_capture,
             capture_failed,
             open_history,

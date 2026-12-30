@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { getCurrentWindow } from '@tauri-apps/api/window';
   import { Scan, AppWindow, Monitor, Lasso, X } from '@lucide/svelte';
   import { invoke, listen, type Mode, type Frame, type Point, type Rect } from './api';
   import { keyLabel, matches } from './keymap.svelte';
@@ -13,6 +14,10 @@
     free = $state(false),
     cursor = $state<Point | null>(null),
     path = $state<Point[]>([]);
+  // The chosen area, waiting for copy or capture. `box` places the buttons next to it.
+  let picked = $state<{ selection: object; box: Rect } | null>(null);
+  let barWidth = $state(0),
+    barHeight = $state(0);
   let busy = $state(false),
     toolsVisible = $state(true),
     hint = $state('');
@@ -48,11 +53,12 @@
   const edges = $derived(frame?.windows.map((w) => w.rect) ?? []);
   const end = $derived(mode === 'region' && start && cursor ? corner(cursor, start) : null);
   // Where a drag would start, shown before the button goes down.
-  const aim = $derived(mode === 'region' && !start && !busy && cursor ? corner(cursor) : null);
+  const aim = $derived(mode === 'region' && !start && !picked && !busy && cursor ? corner(cursor) : null);
   function corner(p: Point, from?: Point): Snapped {
     return free ? loose(p) : snap(p, edges, { w: innerWidth, h: innerHeight }, from);
   }
   const rect = $derived.by((): Rect | null => {
+    if (picked) return mode === 'freeform' ? null : picked.box;
     if (mode === 'window') return hovered?.rect ?? null;
     if (start && end)
       return {
@@ -63,6 +69,22 @@
       };
     return null;
   });
+  // Below the area at its right end, where the drag usually stops; above or inside at the edges.
+  const bar = $derived.by(() => {
+    if (!picked) return null;
+    const { x, y, w, h } = picked.box;
+    const [top, bottom] = [y * innerHeight, (y + h) * innerHeight];
+    const left = (x + w) * innerWidth - barWidth;
+    return {
+      left: Math.max(8, Math.min(left, innerWidth - barWidth - 8)),
+      top:
+        bottom + barHeight + 16 <= innerHeight
+          ? bottom + 8
+          : top - barHeight - 8 >= 8
+            ? top - barHeight - 8
+            : Math.min(bottom, innerHeight) - barHeight - 8,
+    };
+  });
   const message = $derived(
     hint ||
       (mode === 'region'
@@ -70,10 +92,11 @@
         : mode === 'window'
           ? hovered?.title || hovered?.app || '캡처할 창 클릭'
           : mode === 'screen'
-            ? '클릭 또는 Enter로 전체 화면 캡처'
+            ? '클릭해서 전체 화면 캡처'
             : '드래그해서 자유형 영역 그리기'),
   );
   function reset() {
+    picked = null;
     start = null;
     free = false;
     path = [];
@@ -127,9 +150,15 @@
       listen<[number, Mode]>('capture-mode', ({ payload: [token, value] }) => {
         if (frame?.token !== token) return;
         mode = value;
+        picked = null;
         start = null;
         path = [];
         hint = '';
+      }),
+      listen<[number, string]>('capture-picked', ({ payload: [token, label] }) => {
+        if (frame?.token !== token || label === getCurrentWindow().label) return;
+        picked = null;
+        path = [];
       }),
     ];
     void Promise.all(subs).then(() => load());
@@ -145,12 +174,19 @@
   function point(e: PointerEvent): Point {
     return { x: clamp(e.clientX / innerWidth), y: clamp(e.clientY / innerHeight) };
   }
-  async function finish(selection: object) {
-    if (!frame || busy) return;
+  function pick(selection: object, box: Rect) {
+    if (!frame) return;
+    picked = { selection, box };
+    void invoke('pick_capture', { token: frame.token });
+  }
+  // Copying leaves nothing behind; capturing also saves a file and shows it bottom-right.
+  async function finish(save: boolean) {
+    const selection = mode === 'screen' ? { mode } : picked?.selection;
+    if (!frame || busy || !selection) return;
     const { token } = frame;
     busy = true;
     try {
-      await invoke('finish_capture', { token, selection });
+      await invoke('finish_capture', { token, selection, save });
     } catch (e) {
       await invoke('capture_failed', { token, message: String(e) });
     }
@@ -162,8 +198,10 @@
     if (!frame || busy || e.button !== 0) return;
     cursor = point(e);
     hint = '';
+    picked = null;
+    path = [];
     if (mode === 'screen') {
-      void finish({ mode });
+      void finish(true);
       return;
     }
     if (mode === 'window') {
@@ -171,7 +209,7 @@
       const w = frame.windows.find(
         ({ rect: r }) => pos.x >= r.x && pos.x < r.x + r.w && pos.y >= r.y && pos.y < r.y + r.h,
       );
-      if (w) void finish({ mode, id: w.id });
+      if (w) pick({ mode, id: w.id }, { ...w.rect });
       else hint = '이 위치에 선택할 창이 없어요.';
       return;
     }
@@ -181,9 +219,10 @@
     path = mode === 'freeform' ? [cursor] : [];
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
   }
-  // Drops the area being drawn and stays open, so another one can be drawn right away.
+  // Drops the area and stays open, so another one can be drawn right away.
   function abortDrag() {
-    if (!start || busy) return;
+    if ((!start && !picked) || busy) return;
+    picked = null;
     start = null;
     pressed = null;
     path = [];
@@ -214,13 +253,16 @@
         Math.abs(cursor.x - pressed.x) * innerWidth >= 1 &&
         Math.abs(cursor.y - pressed.y) * innerHeight >= 1;
       if (dragged && rect && rect.w * innerWidth >= 1 && rect.h * innerHeight >= 1)
-        void finish({ mode, rect: { ...rect } });
+        pick({ mode, rect: { ...rect } }, { ...rect });
       else hint = '드래그해서 영역을 지정하세요.';
     } else if (mode === 'freeform' && path.length >= 3) {
-      void finish({ mode, points: [...path, cursor] });
+      path.push(cursor);
+      const [xs, ys] = [path.map((p) => p.x), path.map((p) => p.y)];
+      const [x, y] = [Math.min(...xs), Math.min(...ys)];
+      pick({ mode, points: [...path] }, { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y });
     }
     start = null;
-    path = [];
+    if (!picked) path = [];
   }
   function key(e: KeyboardEvent) {
     if (!frame || busy || e.isComposing) return;
@@ -240,9 +282,17 @@
       toolsVisible = !toolsVisible;
       return;
     }
-    if (e.key === 'Enter' && plain && mode === 'screen') {
+    const ready = picked || mode === 'screen';
+    // Enter on a focused button presses that button instead.
+    if (e.key === 'Enter' && plain && ready && !(e.target as Element).closest?.('.pick-bar')) {
       e.preventDefault();
-      void finish({ mode });
+      void finish(true);
+      return;
+    }
+    const command = frame.mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+    if (e.code === 'KeyC' && command && !e.altKey && !e.shiftKey) {
+      e.preventDefault();
+      if (ready) void finish(false);
       return;
     }
     if (frame.mac && e.code === 'Space' && plain && (mode === 'region' || mode === 'window')) {
@@ -270,6 +320,15 @@
     free = false;
   }}
 />
+{#snippet actions(mac: boolean)}
+  <button title="아무것도 남기지 않고 닫기" onclick={cancel}>취소 <kbd>Esc</kbd></button>
+  <button title="저장하지 않고 클립보드에만 복사" onclick={() => finish(false)}
+    >복사 <kbd>{mac ? '⌘C' : 'Ctrl+C'}</kbd></button
+  >
+  <button class="current" title="저장하고 오른쪽 아래에 미리보기 표시" onclick={() => finish(true)}
+    >캡처 <kbd>Enter</kbd></button
+  >
+{/snippet}
 {#if frame}
   <div class="overlay" class:mac={frame.mac}>
     <img class="frozen" src={preview} bind:this={background} alt="" draggable="false" />
@@ -358,7 +417,7 @@
             />{/if}
         </svg>
       {/if}
-      {#if rect && start}<span
+      {#if rect && (start || (picked && mode === 'region'))}<span
           class="dimensions"
           style:left={Math.min(rect.x + 0.005, 0.83) * 100 + '%'}
           style:top={Math.min(rect.y + 0.006, 0.94) * 100 + '%'}
@@ -372,7 +431,20 @@
           >오른쪽 클릭으로 취소</span
         >{/if}
     </div>
-    {#if toolsVisible && !start}
+    {#if bar && !busy}
+      <div
+        class="modebar pick-bar"
+        role="group"
+        aria-label="선택한 영역"
+        bind:offsetWidth={barWidth}
+        bind:offsetHeight={barHeight}
+        style:left={bar.left + 'px'}
+        style:top={bar.top + 'px'}
+      >
+        {@render actions(frame.mac)}
+      </div>
+    {/if}
+    {#if toolsVisible && !start && !picked}
       <div class="capture-tools">
         <div class="modebar" role="group" aria-label="캡처 모드">
           {#each order as m}
@@ -394,6 +466,11 @@
             onclick={cancel}><X size={16} /></button
           >
         </div>
+        {#if mode === 'screen'}
+          <div class="modebar pick-bar" role="group" aria-label="전체 화면">
+            {@render actions(frame.mac)}
+          </div>
+        {/if}
         <div class="capture-hint">
           <span class="capture-hint-message">{message}</span>
           <span class="capture-hint-shortcuts">{mode === 'region' ? (frame.mac ? '⌥' : 'Alt') + ' 자석 끄기 · ' : ''}{keyLabel('overlay.hideTools')} 도구 숨기기 · Esc 취소</span>
