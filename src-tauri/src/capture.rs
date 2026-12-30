@@ -278,7 +278,7 @@ impl Frame {
                 if is_wayland() {
                     eprintln!("Wayland capture failed: {error}");
                     return anyhow::anyhow!(
-                        "화면 캡처 권한이 없어요. README의 Linux 안내에서 권한을 다시 켜는 방법을 확인하세요."
+                        "화면을 읽을 수 없어요. Linux는 지원하지 않아요."
                     );
                 }
                 anyhow::Error::new(error)
