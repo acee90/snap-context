@@ -60,7 +60,15 @@ bash -c "$installer"
 
 설치가 끝나면 **앱 메뉴**에서 `Captr`를 검색해 엽니다. 관리자 권한 없이 현재 계정에 설치됩니다. 업데이트할 때는 앱을 종료하고 같은 명령을 다시 실행하세요. [설치 스크립트 보기](scripts/install-linux.sh) · [AppImage 다운로드](https://github.com/acee90/snap-context/releases/latest)
 
-단축키가 반응하지 않으면 앱 창의 **새 캡처** 버튼을 사용해 보세요. Linux의 전역 단축키는 X11 세션에서 사용할 수 있습니다.
+Ubuntu의 기본 화면 방식인 Wayland에서는 두 가지가 다릅니다. X11 세션(로그인 화면의 톱니바퀴 → **Ubuntu on Xorg**)에서는 필요 없습니다.
+
+- **화면 캡처 권한:** 첫 캡처 때 스크린샷 권한을 물으면 **허용**을 누르세요. 거부하면 다시 묻지 않으므로, 아래 명령으로 초기화한 뒤 다시 캡처하세요.
+
+  ```sh
+  gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore --method org.freedesktop.impl.portal.PermissionStore.DeletePermission screenshot screenshot ""
+  ```
+
+- **캡처 단축키:** 앱 안에서 정한 전역 단축키가 동작하지 않습니다. **설정 → 키보드 → 바로 가기 보기 및 사용자 지정 → 사용자 지정 바로 가기**에 원하는 키를 추가하고, 명령에 Captr 실행 파일 경로와 `--capture`를 넣으세요. 위 방법으로 설치했다면 명령은 `sh -c "~/.local/share/captr/Captr-linux-x64.AppImage --appimage-extract-and-run --capture"`입니다.
 
 ## 첫 캡처 해보기
 

@@ -183,7 +183,10 @@ fn capture_window_labels(app: &AppHandle, count: usize) -> Result<Vec<String>> {
 
 fn hide_picker(app: &AppHandle, picker: &Picker) -> Result<()> {
     for label in picker.frames.keys() {
-        window(app, label)?.hide()?;
+        let w = window(app, label)?;
+        w.hide()?;
+        #[cfg(target_os = "linux")]
+        w.set_fullscreen(false)?;
     }
     Ok(())
 }
@@ -368,6 +371,9 @@ fn begin(app: &AppHandle) -> Result<()> {
     }
     Ok(())
 }
+
+/// Lets desktops without global shortcuts (Wayland) start a capture from a system shortcut.
+const CAPTURE_ARG: &str = "--capture";
 
 fn trigger_capture(app: &AppHandle) {
     let app = app.clone();
@@ -703,6 +709,9 @@ fn reveal_capture(app: AppHandle, w: WebviewWindow, token: u64) -> Ui<()> {
             w.set_size(*m.size())?;
         }
         present_on_desktop(&w)?;
+        // Without this the desktop's top bar and dock push the picker off the captured image.
+        #[cfg(target_os = "linux")]
+        w.set_fullscreen(true)?;
     }
     window(&app, &picker.focus)?.set_focus()?;
     Ok(())
@@ -1350,9 +1359,21 @@ fn tray(app: &AppHandle) -> Result<()> {
 }
 
 fn main() {
+    // Wayland does not let apps place their own windows, so run through XWayland when it is available.
+    #[cfg(target_os = "linux")]
+    if capture::is_wayland()
+        && std::env::var_os("DISPLAY").is_some()
+        && std::env::var_os("GDK_BACKEND").is_none()
+    {
+        std::env::set_var("GDK_BACKEND", "x11");
+    }
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            let _ = history(app);
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if args.iter().any(|arg| arg == CAPTURE_ARG) {
+                trigger_capture(app);
+            } else {
+                let _ = history(app);
+            }
         }))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -1436,6 +1457,9 @@ fn main() {
                 show_history(app.handle(), &primary, None)?;
             } else {
                 history(app.handle())?;
+            }
+            if std::env::args().any(|arg| arg == CAPTURE_ARG) {
+                trigger_capture(app.handle());
             }
             let handle = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || -> Result<()> {
