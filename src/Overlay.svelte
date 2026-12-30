@@ -181,8 +181,21 @@
     path = mode === 'freeform' ? [cursor] : [];
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
   }
+  // Drops the area being drawn and stays open, so another one can be drawn right away.
+  function abortDrag() {
+    if (!start || busy) return;
+    start = null;
+    pressed = null;
+    path = [];
+    hint = '취소했어요. 다시 드래그하세요.';
+  }
   function move(e: PointerEvent) {
     cursor = point(e);
+    // A second button pressed during a drag arrives as a move, not as another pointerdown.
+    if (start && e.buttons & 2) {
+      abortDrag();
+      return;
+    }
     free = e.altKey;
     if (mode === 'freeform' && start && path.length < 16383) {
       const samples = e.getCoalescedEvents?.() ?? [];
@@ -246,6 +259,10 @@
 </script>
 
 <svelte:window
+  oncontextmenu={(e) => e.preventDefault()}
+  onmousedown={(e) => {
+    if (e.button === 2) abortDrag();
+  }}
   onkeydown={key}
   onkeyup={(e) => {
     if (e.key !== 'Alt' || !free) return;
@@ -348,6 +365,12 @@
         >
           {Math.round(rect.w * frame.width)} × {Math.round(rect.h * frame.height)}
         </span>{/if}
+      {#if start && cursor}<span
+          class="drag-hint"
+          style:left={Math.min(cursor.x * innerWidth + 16, innerWidth - 150) + 'px'}
+          style:top={Math.min(cursor.y * innerHeight + 18, innerHeight - 32) + 'px'}
+          >오른쪽 클릭으로 취소</span
+        >{/if}
     </div>
     {#if toolsVisible && !start}
       <div class="capture-tools">

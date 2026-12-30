@@ -13,8 +13,9 @@
     Check,
     Copy,
     ScanText,
-    Bookmark,
-    BookmarkCheck,
+    Archive,
+    Save,
+    Undo2,
     Pencil,
     PenLine,
     Trash2,
@@ -39,7 +40,7 @@
 
   const sizes = [
     { value: 'small', label: '작게 · 이름만' },
-    { value: 'medium', label: '보통 · 시간과 보관 상태' },
+    { value: 'medium', label: '보통 · 시간과 저장 상태' },
     { value: 'large', label: '크게 · 앱과 해상도까지' },
   ] as const;
   type GridSize = (typeof sizes)[number]['value'];
@@ -52,6 +53,9 @@
     original: number[];
     additive: boolean;
   };
+  // Unsaved captures stay in the recent list for a day, then move to the archive.
+  type View = 'recent' | 'saved' | 'archive';
+  const DAY = 86_400;
   const gridSizeKey = 'snapcontext.history.grid-size';
 
   let now = $state(Math.floor(Date.now() / 1000));
@@ -62,7 +66,7 @@
   let shots = $state<Capture[]>([]),
     selection = $state<number[]>([]),
     query = $state(''),
-    keptOnly = $state(false);
+    view = $state<View>('recent');
   const selected = $derived(new Set(selection));
   let gridSize = $state<GridSize>('medium');
   let collection = $state<HTMLDivElement>();
@@ -160,11 +164,10 @@
     if (version !== revision) return;
     shots = items;
     loaded = true;
+    updateClock();
     const available = new Set(items.map(item => item.id));
-    // An item that leaves the kept view must not stay selected out of sight.
-    const visible = keptOnly
-      ? new Set(items.filter(item => item.deleteAt === null).map(item => item.id))
-      : available;
+    // An item that leaves the current view must not stay selected out of sight.
+    const visible = new Set(items.filter(item => inScope(item, view)).map(item => item.id));
     selection = selection.filter(id => visible.has(id));
     if (!selection.length) closeContextMenu();
     if (renaming && !available.has(renaming.id)) renaming = null;
@@ -172,13 +175,19 @@
       scheduleOcrSearch(query, true);
     }
     const ids = revealIds.filter(id => available.has(id));
-    if (!ids.length && revealLatest && items.length) ids.push(items[0].id);
+    if (!ids.length && revealLatest) {
+      query = '';
+      view = 'recent';
+      const latest = items.find(item => inView(item, 'recent'));
+      if (latest) ids.push(latest.id);
+    }
     revealIds = [];
     revealLatest = false;
     if (ids.length) {
       const id = ids[0];
+      const target = items.find(item => item.id === id)!;
       query = '';
-      keptOnly = false;
+      view = views.find(({ value }) => inView(target, value))!.value;
       selection = ids;
       selectionAnchor = id;
       await tick();
@@ -229,9 +238,27 @@
       for (const sub of subscriptions) void sub.then((off) => off());
     };
   });
+  const views = [
+    { value: 'recent', label: '최근', about: '저장하지 않은 캡처는 하루 뒤 아카이브로 옮겨져요.' },
+    { value: 'saved', label: '저장됨', about: '저장한 캡처는 자동으로 지워지지 않아요.' },
+    {
+      value: 'archive',
+      label: '아카이브',
+      about: '30일 뒤 자동으로 지워져요. 새 AI 태그는 만들지 않아요.',
+    },
+  ] as const;
+  function inView(item: Capture, value: View) {
+    if (value === 'saved') return item.deleteAt === null;
+    if (value === 'archive') return item.deleteAt !== null && item.archivedAt !== null;
+    return item.deleteAt === null ? now - item.createdAt < DAY : item.archivedAt === null;
+  }
+  // Searching the recent list also finds older saved captures, but never archived ones.
+  function inScope(item: Capture, value: View) {
+    return inView(item, value) || (value === 'recent' && !!query.trim() && inView(item, 'saved'));
+  }
   const filtered = $derived.by(() => {
     const needle = query.trim().toLocaleLowerCase();
-    const scope = keptOnly ? shots.filter((s) => s.deleteAt === null) : shots;
+    const scope = shots.filter((s) => inScope(s, view));
     if (!needle) return scope;
     return scope.filter((s) => {
       const d = new Date(s.createdAt * 1000);
@@ -259,17 +286,22 @@
     }
     return Array.from(map.entries());
   });
-  const keptCount = $derived(shots.filter((s) => s.deleteAt === null).length);
+  const counts = $derived(
+    Object.fromEntries(
+      views.map(({ value }) => [value, shots.filter((s) => inView(s, value)).length]),
+    ) as Record<View, number>,
+  );
+  const current = $derived(views.find(({ value }) => value === view)!);
   const allKept = $derived(
     selection.length > 0 && shots.every((s) => !selected.has(s.id) || s.deleteAt === null),
   );
-  const keepLabel = $derived(allKept ? '보관 해제' : '보관');
+  const keepLabel = $derived(allKept ? '저장 취소' : '저장');
   const keepHint = $derived(
     allKept
-      ? '보관을 해제하면 30일 뒤 휴지통으로 이동해요'
-      : '보관하면 30일이 지나도 자동으로 삭제되지 않아요',
+      ? '임시 캡처로 되돌려요. 찍은 지 하루가 지났으면 아카이브로 옮겨져요'
+      : '저장하면 자동으로 지워지지 않아요',
   );
-  const KeepIcon = $derived(allKept ? BookmarkCheck : Bookmark);
+  const KeepIcon = $derived(allKept ? Undo2 : Save);
 
   function setGridSize(size: GridSize) {
     gridSize = size;
@@ -279,9 +311,9 @@
       // Keep the chosen size for this session.
     }
   }
-  function showKept(value: boolean) {
-    if (keptOnly === value) return;
-    keptOnly = value;
+  function show(value: View) {
+    if (view === value) return;
+    view = value;
     clearSelection();
     collection?.scrollTo({ top: 0 });
   }
@@ -481,7 +513,7 @@
       await run(async () => {
         await invoke('set_capture_kept', { ids, kept });
         await refresh();
-      }, kept ? `${ids.length}장을 보관했어요. 자동으로 삭제되지 않아요.` : '보관을 해제했어요. 30일 뒤 자동으로 삭제돼요.');
+      }, kept ? `${ids.length}장을 저장했어요. 자동으로 지워지지 않아요.` : '저장을 취소했어요. 임시 캡처는 하루 뒤 아카이브로 옮겨져요.');
     } finally {
       saving = false;
     }
@@ -871,12 +903,13 @@
     {/if}
     <div class="library-filter">
       <div class="filter-tabs" role="group" aria-label="캡처 필터">
-        <button aria-pressed={!keptOnly} onclick={() => showKept(false)}>전체</button>
-        <button aria-pressed={keptOnly} title="보관한 캡처만 보기" onclick={() => showKept(true)}>
-          <Bookmark size={12} aria-hidden="true" /> 보관{#if keptCount}<span>{keptCount}</span>{/if}
-        </button>
+        {#each views as { value, label } (value)}
+          <button aria-pressed={view === value} onclick={() => show(value)}>
+            {label}{#if counts[value]}<span>{counts[value]}</span>{/if}
+          </button>
+        {/each}
       </div>
-      <p>{keptOnly ? '보관한 캡처는 자동 삭제되지 않아요' : '30일 뒤 자동 삭제 · 보관하면 계속 남아요'}</p>
+      <p>{current.about}</p>
     </div>
     <div class="collection-wrap">
       <div
@@ -922,24 +955,33 @@
               <dd>미리보기에서 텍스트 복사</dd>
             </dl>
           </div>
-        {:else if keptOnly && !keptCount}
+        {:else if !query.trim() && !counts[view]}
           <div class="empty">
             <div class="empty-mark" aria-hidden="true">
-              <Bookmark size={25} strokeWidth={1.5} />
+              {#if view === 'saved'}<Save size={25} strokeWidth={1.5} />
+              {:else if view === 'archive'}<Archive size={25} strokeWidth={1.5} />
+              {:else}<ImageIcon size={25} strokeWidth={1.5} />{/if}
             </div>
-            <h2>보관한 캡처가 없어요</h2>
-            <p>캡처는 30일이 지나면 휴지통으로 이동해요.<br />계속 두고 싶은 캡처는 선택한 뒤 <strong>보관</strong>을 누르세요.</p>
-            <button class="link" onclick={() => showKept(false)}>전체 캡처 보기</button>
+            {#if view === 'saved'}
+              <h2>저장한 캡처가 없어요</h2>
+              <p>계속 두고 싶은 캡처를 선택한 뒤 <strong>저장</strong>을 누르세요.</p>
+            {:else if view === 'archive'}
+              <h2>아카이브가 비어 있어요</h2>
+              <p>저장하지 않은 캡처가 하루 뒤 이곳으로 옮겨져요.</p>
+            {:else}
+              <h2>오늘 찍은 캡처가 없어요</h2>
+              <p>하루가 지난 캡처는 <strong>저장됨</strong>이나 <strong>아카이브</strong>에 있어요.</p>
+            {/if}
           </div>
         {:else if !filtered.length}
           <div class="empty">
             <Search size={28} />
-            <h2>{keptOnly ? '보관한 캡처 중에는 없어요' : '검색 결과가 없어요'}</h2>
-            <button class="link" onclick={() => {
-              // Widen one step at a time: a search inside the kept view continues over everything.
-              if (keptOnly) showKept(false);
-              else query = '';
-            }}>{keptOnly ? '전체 캡처에서 검색' : '전체 캡처 보기'}</button>
+            <h2>검색 결과가 없어요</h2>
+            {#if view !== 'archive' && counts.archive}
+              <button class="link" onclick={() => show('archive')}>아카이브에서 검색</button>
+            {:else}
+              <button class="link" onclick={() => (query = '')}>검색 지우기</button>
+            {/if}
           </div>
         {:else}
           {#each groups as [label, items] (label)}
@@ -956,8 +998,10 @@
                   {@const capturedAt = localTime(item.createdAt)}
                   {@const resolution = item.width + ' × ' + item.height}
                   {@const retention = item.deleteAt === null
-                    ? '자동 삭제 제외'
-                    : '자동 삭제 · ' + localTime(item.deleteAt, true)}
+                    ? '저장됨 · 자동으로 지워지지 않음'
+                    : item.archivedAt === null
+                      ? '임시 · ' + localTime(item.createdAt + DAY, true) + ' 아카이브로 이동'
+                      : '자동 삭제 · ' + localTime(item.deleteAt, true)}
                   <article
                     class="card"
                     class:selected={selected.has(item.id)}
@@ -1032,15 +1076,17 @@
                             title={item.app || resolution}>
                             {capturedAt}
                           </time>
-                          {#if item.deleteAt !== null}
+                          {#if item.deleteAt === null}
+                            <span class="deadline kept" title={retention}>
+                              <Check size={11} aria-hidden="true" /> 저장됨
+                            </span>
+                          {:else if item.archivedAt === null}
+                            <span class="deadline" title={retention}>임시</span>
+                          {:else}
                             <time class="deadline" datetime={new Date(item.deleteAt * 1000).toISOString()}
                               title={retention}>
                               {deletionLabel(item.deleteAt, now)}
                             </time>
-                          {:else}
-                            <span class="deadline kept" title={retention}>
-                              <BookmarkCheck size={11} aria-hidden="true" /> 보관 중
-                            </span>
                           {/if}
                         </small>
                       {/if}
@@ -1122,7 +1168,7 @@
           <FolderOpen size={15} /> 캡처 폴더
         </button>
         {#if filtered.length}
-          <span class="history-total">{query.trim() ? '검색 결과' : keptOnly ? '보관' : '전체'} {filtered.length}장</span>
+          <span class="history-total">{query.trim() ? '검색 결과' : current.label} {filtered.length}장</span>
         {:else}
           <button class="folder" onclick={() => (settings = !settings)}>
             <Keyboard size={15} /> 단축키

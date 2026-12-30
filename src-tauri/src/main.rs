@@ -71,14 +71,18 @@ struct CaptureInfo {
     frame: FrameInfo,
 }
 
+/// The captures shown in the bottom-right window, oldest first.
+#[derive(Default)]
+struct Toasts {
+    ids: Vec<i64>,
+    monitor: Option<tauri::Monitor>,
+    revision: u64,
+}
+
 #[derive(Clone, Serialize)]
-struct Toast {
-    id: i64,
-    name: String,
-    #[serde(skip)]
-    size: LogicalSize<u32>,
-    #[serde(skip)]
-    monitor: tauri::Monitor,
+struct ToastView {
+    revision: u64,
+    items: Vec<Capture>,
 }
 
 #[derive(Clone, Serialize)]
@@ -94,7 +98,7 @@ struct Desktop {
     capture_preparation: Mutex<()>,
     sequence: AtomicU64,
     clipboard: Mutex<Option<Clipboard>>,
-    toast: Mutex<Option<Toast>>,
+    toasts: Mutex<Toasts>,
     toast_hover: Mutex<(bool, u64)>,
     layouts: Mutex<VecDeque<(String, Vec<ocr::TextBox>)>>,
     preview: Mutex<Option<Preview>>,
@@ -248,7 +252,7 @@ fn history(app: &AppHandle) -> Result<()> {
 
 fn show_history(app: &AppHandle, monitor: &tauri::Monitor, capture_id: Option<i64>) -> Result<()> {
     cancel(app, None)?;
-    dismiss_toast(app, None)?;
+    dismiss_toasts(app)?;
     hide_preview(app)?;
     let w = window(app, "main")?;
     // Opening the library starts at the newest capture; an open one keeps its selection.
@@ -312,7 +316,8 @@ fn begin(app: &AppHandle) -> Result<()> {
             if !matches!(*stage, Stage::Loading(t) if t == token) {
                 return Ok(());
             }
-            dismiss_toast(app, None)?;
+            // Captures taken in a row stay together, so only hide the window here.
+            hide_toasts(app)?;
             main.hide()?;
             hide_preview(app)?;
         }
@@ -493,24 +498,87 @@ fn run_ocr_for_capture(app: &AppHandle, id: i64) {
     }
 }
 
-/// The toast keeps one size whatever the screenshot's aspect ratio; the image is
-/// letterboxed inside it. 196 × 126 points of image plus the 3-point frame.
-const TOAST_SIZE: LogicalSize<u32> = LogicalSize::new(202, 132);
+/// Each tile keeps one size whatever the screenshot's aspect ratio; the image is letterboxed
+/// inside it. These match `.toast-*` in style.css.
+const TOAST_TILE: u32 = 172;
+const TOAST_ALL: u32 = 84;
+const TOAST_GAP: u32 = 8;
+const TOAST_HEIGHT: u32 = 152;
+/// Older captures than this are not drawn, but dragging all of them still includes them.
+const TOAST_VISIBLE: u32 = 4;
+const TOAST_LIMIT: usize = 20;
+const TOAST_TIME: Duration = Duration::from_secs(7);
 
-fn dismiss_toast(app: &AppHandle, expected_id: Option<i64>) -> Result<()> {
-    let state = app.state::<Desktop>();
-    let mut pending = state.toast.lock();
-    if expected_id.is_none_or(|id| pending.as_ref().is_some_and(|t| t.id == id)) {
-        pending.take();
+fn toast_size(count: usize) -> LogicalSize<u32> {
+    let tiles = (count as u32).clamp(1, TOAST_VISIBLE);
+    let all = if count > 1 { TOAST_ALL + TOAST_GAP } else { 0 };
+    LogicalSize::new(tiles * (TOAST_TILE + TOAST_GAP) + TOAST_GAP + all, TOAST_HEIGHT)
+}
+
+/// Hides the window and stops its timer. The captures come back with `refresh_toasts`.
+fn hide_toasts(app: &AppHandle) -> Result<()> {
+    {
+        let state = app.state::<Desktop>();
         let mut hover = state.toast_hover.lock();
         hover.0 = false;
         hover.1 = hover.1.wrapping_add(1);
-        window(app, "toast")?.hide()?;
     }
-    Ok(())
+    Ok(window(app, "toast")?.hide()?)
 }
 
-fn schedule_toast_dismiss(app: &AppHandle, id: i64, delay: Duration) {
+fn dismiss_toasts(app: &AppHandle) -> Result<()> {
+    let state = app.state::<Desktop>();
+    let mut toasts = state.toasts.lock();
+    toasts.ids.clear();
+    toasts.revision += 1;
+    hide_toasts(app)
+}
+
+/// Sends the current captures to the window, which calls `present_toasts` once it has drawn them.
+fn refresh_toasts(app: &AppHandle) -> Result<()> {
+    let state = app.state::<Desktop>();
+    let view = toast_view(&state);
+    if view.items.is_empty() {
+        return hide_toasts(app);
+    }
+    Ok(app.emit_to("toast", "toasts-changed", view)?)
+}
+
+fn toast_view(state: &Desktop) -> ToastView {
+    let (ids, revision) = {
+        let mut toasts = state.toasts.lock();
+        toasts.revision += 1;
+        (toasts.ids.clone(), toasts.revision)
+    };
+    let items: Vec<Capture> = {
+        let library = state.library.lock();
+        ids.iter().filter_map(|&id| library.get(id).ok()).collect()
+    };
+    if items.len() != ids.len() {
+        // The window size follows the count, so forget captures whose file is gone.
+        state.toasts.lock().ids.retain(|id| {
+            !ids.contains(id) || items.iter().any(|item| item.id == *id)
+        });
+    }
+    ToastView { revision, items }
+}
+
+/// Takes captures out of the window. Returns whether any of them was there.
+fn drop_toasts(app: &AppHandle, ids: &[i64]) -> Result<bool> {
+    let removed = {
+        let state = app.state::<Desktop>();
+        let mut toasts = state.toasts.lock();
+        let before = toasts.ids.len();
+        toasts.ids.retain(|id| !ids.contains(id));
+        toasts.ids.len() != before
+    };
+    if removed {
+        refresh_toasts(app)?;
+    }
+    Ok(removed)
+}
+
+fn schedule_toast_dismiss(app: &AppHandle) {
     let target_gen = {
         let state = app.state::<Desktop>();
         let mut hover = state.toast_hover.lock();
@@ -519,38 +587,39 @@ fn schedule_toast_dismiss(app: &AppHandle, id: i64, delay: Duration) {
     };
     let handle = app.clone();
     thread::spawn(move || {
-        thread::sleep(delay);
+        thread::sleep(TOAST_TIME);
         let app_ref = handle.clone();
         let _ = handle.run_on_main_thread(move || {
             let state = app_ref.state::<Desktop>();
             let (hovered, gen) = *state.toast_hover.lock();
-            let dragging_toast = state
+            let dragging = state
                 .dragging
                 .lock()
                 .as_ref()
-                .and_then(|drag| drag.toast_id);
-            if !hovered && gen == target_gen && dragging_toast != Some(id) {
-                let _ = dismiss_toast(&app_ref, Some(id));
+                .is_some_and(|drag| !drag.toast_ids.is_empty());
+            if !hovered && gen == target_gen && !dragging {
+                let _ = dismiss_toasts(&app_ref);
             }
         });
     });
 }
 
-fn queue_toast(app: &AppHandle, info: Toast) -> Result<()> {
-    *app.state::<Desktop>().toast.lock() = Some(info.clone());
-    app.emit_to("toast", "saved", info)?;
-    Ok(())
-}
-
 #[tauri::command]
-fn present_toast(app: AppHandle, id: i64) -> Ui<()> {
+fn present_toasts(app: AppHandle, revision: u64) -> Ui<()> {
     let state = app.state::<Desktop>();
-    let pending = state.toast.lock();
-    let Some(info) = pending.as_ref().filter(|t| t.id == id) else {
+    // A new capture or the editor may have started while the window was drawing.
+    let stage = state.stage.lock();
+    if !matches!(*stage, Stage::Idle | Stage::Saving { queued: false })
+        || state.preview.lock().is_some()
+    {
         return Ok(());
-    };
+    }
+    let toasts = state.toasts.lock();
+    if toasts.revision != revision || toasts.ids.is_empty() {
+        return Ok(());
+    }
     let toast = window(&app, "toast")?;
-    let size = info.size;
+    let size = toast_size(toasts.ids.len());
     let width = Some(LogicalUnit(f64::from(size.width)).into());
     let height = Some(LogicalUnit(f64::from(size.height)).into());
     toast.set_size_constraints(WindowSizeConstraints {
@@ -562,22 +631,26 @@ fn present_toast(app: AppHandle, id: i64) -> Ui<()> {
     toast.set_size(size)?;
     // Resolve at display time so a change of primary display takes effect immediately.
     let primary = app.primary_monitor().ok().flatten();
-    let monitor = primary.as_ref().unwrap_or(&info.monitor);
+    let monitor = primary
+        .as_ref()
+        .or(toasts.monitor.as_ref())
+        .context("화면을 찾을 수 없습니다.")?;
     let physical = size.to_physical(monitor.scale_factor());
     corner_with_size(&toast, monitor, physical)?;
     toast.show()?;
     // Some window managers choose their own position when mapping a window for the first time.
     corner_with_size(&toast, monitor, physical)?;
     state.toast_hover.lock().0 = false;
-    drop(pending);
-    schedule_toast_dismiss(&app, id, Duration::from_secs(5));
+    drop(toasts);
+    drop(stage);
+    schedule_toast_dismiss(&app);
     Ok(())
 }
 
 #[tauri::command]
-fn set_toast_hover(app: AppHandle, id: i64, hovered: bool) -> Ui<()> {
+fn set_toast_hover(app: AppHandle, hovered: bool) -> Ui<()> {
     let state = app.state::<Desktop>();
-    if !state.toast.lock().as_ref().is_some_and(|t| t.id == id) {
+    if state.toasts.lock().ids.is_empty() {
         return Ok(());
     }
     if hovered {
@@ -586,7 +659,7 @@ fn set_toast_hover(app: AppHandle, id: i64, hovered: bool) -> Ui<()> {
         hover.1 = hover.1.wrapping_add(1);
     } else {
         state.toast_hover.lock().0 = false;
-        schedule_toast_dismiss(&app, id, Duration::from_millis(2500));
+        schedule_toast_dismiss(&app);
     }
     Ok(())
 }
@@ -681,7 +754,9 @@ fn set_capture_mode(app: AppHandle, w: WebviewWindow, token: u64, mode: String) 
 
 #[tauri::command]
 fn cancel_capture(app: AppHandle, token: u64) -> Ui<()> {
-    cancel(&app, Some(token))?;
+    if cancel(&app, Some(token))? {
+        refresh_toasts(&app)?;
+    }
     Ok(())
 }
 
@@ -708,38 +783,27 @@ fn finish(app: &AppHandle, label: &str, token: u64, selection: Selection) -> Res
         let monitor = frame.monitor.clone();
         let mode = selection.mode();
         let shot = frame.finish(selection)?;
-        let (id, name) = {
+        let id = {
             let mut library = state.library.lock();
             let id = library.save(&shot.pixels, &shot.title, &shot.app, now())?;
-            let path = library.path(id)?;
             library.settings(&[("mode", mode)])?;
-            (
-                id,
-                path.file_name()
-                    .context("파일 이름 오류")?
-                    .to_string_lossy()
-                    .into_owned(),
-            )
+            id
         };
         app.emit_to("main", "library-changed", ())?;
         let _ = state.ocr_tx.send(id);
-        tagging::enqueue(app, id);
         cleanup(app)?;
         if let Err(e) = copy_pixels(&state, &shot.pixels) {
             history(app)?;
             notice(app, format!("PNG를 저장했습니다. 클립보드 복사 실패 · {e}"));
-        } else if !matches!(*state.stage.lock(), Stage::Saving { queued: true })
-            && !window(app, "main")?.is_visible()?
-        {
-            queue_toast(
-                app,
-                Toast {
-                    id,
-                    name,
-                    size: TOAST_SIZE,
-                    monitor,
-                },
-            )?;
+        } else if !window(app, "main")?.is_visible()? {
+            {
+                let mut toasts = state.toasts.lock();
+                toasts.ids.push(id);
+                let extra = toasts.ids.len().saturating_sub(TOAST_LIMIT);
+                toasts.ids.drain(..extra);
+                toasts.monitor = Some(monitor);
+            }
+            refresh_toasts(app)?;
         }
         Ok(())
     })();
@@ -795,8 +859,8 @@ fn hide_history(app: AppHandle) -> Ui<()> {
 }
 
 #[tauri::command]
-fn last_toast(state: State<Desktop>) -> Option<Toast> {
-    state.toast.lock().clone()
+fn current_toasts(state: State<Desktop>) -> ToastView {
+    toast_view(&state)
 }
 
 #[tauri::command]
@@ -949,6 +1013,13 @@ async fn set_capture_kept(app: AppHandle, ids: Vec<i64>, kept: bool) -> Ui<()> {
         .library
         .lock()
         .set_kept(&ids, kept, now())?;
+    // Moves files into or out of the archive.
+    cleanup(&app)?;
+    if kept {
+        for id in ids {
+            tagging::enqueue(&app, id);
+        }
+    }
     app.emit_to("main", "library-changed", ())?;
     Ok(())
 }
@@ -963,13 +1034,8 @@ async fn rename_capture(app: AppHandle, id: i64, name: String) -> Ui<String> {
             if drag.is_some() {
                 return Err(anyhow!("파일을 끌어 놓은 뒤 이름을 변경하세요."));
             }
-            let renamed = state.library.lock().rename(id, &name)?;
-            if let Some(toast) = state.toast.lock().as_mut() {
-                if toast.id == id {
-                    toast.name.clone_from(&renamed);
-                }
-            }
-            Ok(renamed)
+            let mut library = state.library.lock();
+            library.rename(id, &name)
         }
     })
     .await??;
@@ -992,7 +1058,8 @@ async fn open_preview(app: AppHandle, ids: Vec<i64>, edit: bool) -> Ui<()> {
         return Err(anyhow!("캡처를 선택하세요.").into());
     }
     cancel(&app, None)?;
-    dismiss_toast(&app, None)?;
+    // They return when the editor closes, to be dragged together with the edited capture.
+    hide_toasts(&app)?;
     let main = window(&app, "main")?;
     let monitor = match main.current_monitor()? {
         Some(monitor) if main.is_visible()? => monitor,
@@ -1045,6 +1112,8 @@ fn close_preview(app: AppHandle) -> Ui<()> {
         #[cfg(target_os = "macos")]
         present_on_desktop(&main)?;
         main.set_focus()?;
+    } else {
+        refresh_toasts(&app)?;
     }
     Ok(())
 }
@@ -1104,11 +1173,6 @@ async fn save_annotated_capture(app: AppHandle, request: tauri::ipc::Request<'_>
                 }
             };
             drop(drag);
-            if let Some(toast) = state.toast.lock().as_mut() {
-                if toast.id == saved.id {
-                    toast.name.clone_from(&saved.name);
-                }
-            }
             if batch {
                 return Ok((saved, None));
             }
@@ -1124,9 +1188,7 @@ async fn save_annotated_capture(app: AppHandle, request: tauri::ipc::Request<'_>
         let _ = app.state::<Desktop>().ocr_tx.send(saved.id);
         return Ok(saved);
     }
-    if as_copy {
-        cleanup(&app)?;
-    }
+    cleanup(&app)?;
     app.emit_to("main", "library-changed", ())?;
     let _ = app.state::<Desktop>().ocr_tx.send(saved.id);
     if let Some(e) = clipboard_err {
@@ -1155,10 +1217,9 @@ async fn delete_captures(app: AppHandle, ids: Vec<i64>) -> Ui<()> {
         result
     };
     app.emit_to("main", "library-changed", ())?;
-    // The bottom-right toast may be showing a capture that was just removed.
-    let toast_id = app.state::<Desktop>().toast.lock().as_ref().map(|t| t.id);
-    if let Some(id) = toast_id.filter(|id| ids.contains(id)) {
-        dismiss_toast(&app, Some(id))?;
+    // One that could not be removed stays, so its error message has somewhere to appear.
+    if result.errors.is_empty() {
+        drop_toasts(&app, &ids)?;
     }
     if let Some(error) = result.errors.first() {
         return Err(anyhow!("휴지통으로 보내지 못한 캡처가 있어요. {error}").into());
@@ -1341,7 +1402,7 @@ fn main() {
                 capture_preparation: Mutex::new(()),
                 sequence: AtomicU64::new(0),
                 clipboard: Mutex::new(None),
-                toast: Mutex::new(None),
+                toasts: Mutex::default(),
                 toast_hover: Mutex::new((false, 0)),
                 layouts: Mutex::new(VecDeque::new()),
                 preview: Mutex::new(None),
@@ -1428,7 +1489,9 @@ fn main() {
             if let WindowEvent::CloseRequested { api, .. } = e {
                 api.prevent_close();
                 if w.label() == CAPTURE_WINDOW || w.label().starts_with(CAPTURE_WINDOW_PREFIX) {
-                    let _ = cancel(w.app_handle(), None);
+                    if let Ok(true) = cancel(w.app_handle(), None) {
+                        let _ = refresh_toasts(w.app_handle());
+                    }
                 } else {
                     if w.label() == "preview" {
                         let _ = w.app_handle().emit_to("preview", "request-close", ());
@@ -1449,8 +1512,8 @@ fn main() {
             capture_failed,
             open_history,
             hide_history,
-            last_toast,
-            present_toast,
+            current_toasts,
+            present_toasts,
             set_toast_hover,
             list_captures,
             thumbnail,

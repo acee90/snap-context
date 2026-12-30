@@ -62,9 +62,10 @@ export interface Frame {
   width: number;
   height: number;
 }
-export interface Toast {
-  id: number;
-  name: string;
+/** The captures in the bottom-right window, oldest first. */
+export interface Toasts {
+  revision: number;
+  items: Capture[];
 }
 
 export function displayKeys(value: string, mac: boolean): string[] {

@@ -80,8 +80,9 @@
     </ul>
     <h3>외부로 보내는 것</h3>
     <ul class="tagging-facts">
-      <li>새로 찍거나 편집한 캡처 이미지를 모아 두었다가, 8장이 쌓이거나 하루가 지나면 OpenRouter와 AI 업체로
-        보내요. 찍은 뒤 10분 동안은 보내지 않아요.</li>
+      <li><strong>저장</strong>을 누른 캡처만 모아 두었다가, 8장이 쌓이거나 하루가 지나면 OpenRouter와 AI 업체로
+        보내요. 저장한 뒤 10분 동안은 보내지 않아요.</li>
+      <li>저장하지 않은 임시 캡처와 아카이브는 보내지 않아요.</li>
       <li>이미지를 보관하지 않는 업체만 쓰도록 요청해요. 처리 방식은 각 업체의 정책을 따라요.</li>
     </ul>
     {#if status.connecting}
@@ -104,7 +105,7 @@
     {/if}
   {:else if status}
     <div class="setting-row">
-      <label for="tagging-enabled">새 캡처 자동 태깅</label>
+      <label for="tagging-enabled">저장한 캡처 자동 태깅</label>
       <input
         id="tagging-enabled"
         type="checkbox"
@@ -155,7 +156,7 @@
     {/if}
     {#if confirming === 'existing'}
       <div class="tagging-actions">
-        <span>기존 캡처 {status.untagged}장을 외부로 보낼까요? 비슷한 캡처는 빼고 보내고, 보낸 장수만큼 요금이 들어요.</span>
+        <span>저장해 둔 캡처 {status.untagged}장을 외부로 보낼까요? 비슷한 캡처는 빼고 보내고, 보낸 장수만큼 요금이 들어요.</span>
         <button class="quiet" onclick={() => (confirming = null)}>취소</button>
         <button
           class="primary"
@@ -177,7 +178,7 @@
       <div class="tagging-actions">
         {#if status.enabled && status.untagged}
           <button class="quiet" onclick={() => (confirming = 'existing')}>
-            <Tags size={14} /> 기존 캡처 {status.untagged}장 태깅
+            <Tags size={14} /> 저장해 둔 캡처 {status.untagged}장 태깅
           </button>
         {/if}
         <button class="quiet" onclick={() => (confirming = 'disconnect')}>연결 해제</button>
