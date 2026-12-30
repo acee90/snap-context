@@ -1,4 +1,4 @@
-use crate::{dismiss_toast, Desktop};
+use crate::{dismiss_toast, refresh_toast, Desktop};
 use anyhow::{ensure, Result};
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager, WebviewWindow};
@@ -6,7 +6,8 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 pub struct ActiveDrag {
     #[cfg(target_os = "linux")]
     files: Vec<PathBuf>,
-    pub toast_id: Option<i64>,
+    /// Whether the capture is dragged out of the bottom-right window.
+    pub from_toast: bool,
 }
 
 pub fn start(source: &WebviewWindow, ids: &[i64]) -> Result<()> {
@@ -17,16 +18,13 @@ pub fn start(source: &WebviewWindow, ids: &[i64]) -> Result<()> {
     if active.is_some() {
         return Ok(());
     }
-    let toast_id = if source.label() == "toast" {
-        ensure!(
-            state.toast.lock().as_ref().is_some_and(|t| ids == [t.id]),
-            "캡처 미리보기가 닫혔어요."
-        );
-        Some(ids[0])
+    let from_toast = source.label() == "toast";
+    if from_toast {
+        let shown = state.toast.lock().id;
+        ensure!(shown.is_some_and(|id| ids == [id]), "캡처 미리보기가 닫혔어요.");
     } else {
         ensure!(source.label() == "main", "캡처 파일을 끌 수 없는 창입니다.");
-        None
-    };
+    }
     let (files, icon) = {
         let lib = state.library.lock();
         (
@@ -39,21 +37,23 @@ pub fn start(source: &WebviewWindow, ids: &[i64]) -> Result<()> {
     *active = Some(ActiveDrag {
         #[cfg(target_os = "linux")]
         files: files.clone(),
-        toast_id,
+        from_toast,
     });
     drop(active);
     let result = native_drag(source, files, icon);
     if result.is_err() {
-        finish(app);
+        finish(app, false);
     }
     result
 }
 
-fn finish(app: &AppHandle) {
+fn finish(app: &AppHandle, dropped: bool) {
     let active = app.state::<Desktop>().dragging.lock().take();
-    if let Some(id) = active.and_then(|drag| drag.toast_id) {
-        let _ = dismiss_toast(app, Some(id));
+    if !active.is_some_and(|drag| drag.from_toast) {
+        return;
     }
+    // A drag that missed its target can be tried again.
+    let _ = if dropped { dismiss_toast(app) } else { refresh_toast(app) };
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -63,7 +63,7 @@ fn native_drag(source: &WebviewWindow, files: Vec<PathBuf>, icon: Vec<u8>) -> Re
         source,
         drag::DragItem::Files(files),
         drag::Image::Raw(icon),
-        move |_, _| finish(&app),
+        move |result, _| finish(&app, matches!(result, drag::DragResult::Dropped)),
         Default::default(),
     )?;
     Ok(())
@@ -87,7 +87,7 @@ pub fn connect_gtk(source: &WebviewWindow) -> Result<()> {
             data.set_uris(&uris.iter().map(|s| s.as_str()).collect::<Vec<_>>());
         }
     });
-    widget.connect_drag_end(move |_, _| finish(&finished));
+    widget.connect_drag_end(move |_, _| finish(&finished, true));
     Ok(())
 }
 

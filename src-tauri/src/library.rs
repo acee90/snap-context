@@ -12,8 +12,13 @@ use std::{
 use tempfile::NamedTempFile;
 
 const DAY: i64 = 86_400;
+/// How long an unsaved capture stays in the archive before it goes to the trash.
 const RETENTION: i64 = 30 * DAY;
-const RECENT_LIMIT: usize = 5;
+
+/// When an unsaved capture goes to the trash: one day in the recent list, then the archive.
+fn expiry(created_at: i64, now: i64) -> i64 {
+    created_at.saturating_add(DAY).max(now).saturating_add(RETENTION)
+}
 
 pub fn now() -> i64 {
     SystemTime::now()
@@ -30,6 +35,7 @@ pub struct Capture {
     pub app: String,
     pub created_at: i64,
     pub archived_at: Option<i64>,
+    /// `None` once the user has saved the capture; anything else is temporary.
     pub delete_at: Option<i64>,
     pub width: u32,
     pub height: u32,
@@ -876,7 +882,14 @@ impl Library {
         let subject = safe_subject(&clean_window_title(title, app));
         let image = DynamicImage::ImageRgba8(pixels.clone());
         let png_bytes = encode(&image, ImageFormat::Png)?;
-        self.save_encoded(&png_bytes, &image, &subject, app, timestamp)
+        self.save_encoded(
+            &png_bytes,
+            &image,
+            &subject,
+            app,
+            timestamp,
+            Some(expiry(timestamp, timestamp)),
+        )
     }
 
     fn save_encoded(
@@ -886,6 +899,7 @@ impl Library {
         subject: &str,
         app: &str,
         timestamp: i64,
+        delete_at: Option<i64>,
     ) -> Result<i64> {
         let preview = encode(&image.thumbnail(240, 160), ImageFormat::Png)?;
         let mut temp = NamedTempFile::new_in(&self.root)?;
@@ -933,7 +947,7 @@ impl Library {
                     image.height(),
                     preview,
                     digest,
-                    timestamp.saturating_add(RETENTION),
+                    delete_at,
                     self.root.to_str().context("저장 경로를 읽을 수 없습니다.")?
                 ],
             )?;
@@ -1066,7 +1080,7 @@ impl Library {
         for id in ids {
             tx.execute(
                 "INSERT INTO capture_tags(capture_id, digest, status, due_at)
-                   SELECT id, digest, 'queued', ?2 FROM captures WHERE id=?1 AND pending=''
+                   SELECT id, digest, 'queued', ?2 FROM captures WHERE id=?1 AND pending IN ('','restore')
                  ON CONFLICT(capture_id) DO UPDATE SET
                    digest=excluded.digest, status='queued', due_at=excluded.due_at, attempts=0,
                    tags='', search_text='', schema_version=NULL, app_version=NULL,
@@ -1078,12 +1092,13 @@ impl Library {
         Ok(tx.commit()?)
     }
 
-    /// Captures whose current image has never been queued, with the app they were taken in.
+    /// Saved captures whose current image has never been queued, with the app they were taken in.
     pub fn untagged(&self) -> Result<Vec<(i64, String)>> {
         let mut stmt = self.db.prepare(
             "SELECT c.id, c.app FROM captures c
              LEFT JOIN capture_tags t ON t.capture_id=c.id AND t.digest=c.digest
-             WHERE c.pending='' AND (t.status IS NULL OR t.status='failed') ORDER BY c.id DESC",
+             WHERE c.pending='' AND c.delete_at IS NULL
+               AND (t.status IS NULL OR t.status='failed') ORDER BY c.id DESC",
         )?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1094,12 +1109,12 @@ impl Library {
         Ok(())
     }
 
-    /// Queued captures as id, due time and failed attempts, the first due first.
+    /// Queued captures that are still saved, as id, due time and failed attempts, the first due first.
     pub fn queued_tags(&self) -> Result<Vec<(i64, i64, i64)>> {
         let mut stmt = self.db.prepare(
             "SELECT t.capture_id, t.due_at, t.attempts FROM capture_tags t
              JOIN captures c ON c.id=t.capture_id AND c.digest=t.digest AND c.pending=''
-             WHERE t.status='queued' ORDER BY t.due_at, t.capture_id DESC",
+             WHERE t.status='queued' AND c.delete_at IS NULL ORDER BY t.due_at, t.capture_id DESC",
         )?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -1146,7 +1161,7 @@ impl Library {
     /// Numbers of queued and tagged captures.
     pub fn tag_counts(&self) -> Result<(i64, i64)> {
         Ok(self.db.query_row(
-            "SELECT COUNT(*) FILTER (WHERE t.status='queued'), COUNT(*) FILTER (WHERE t.status='done')
+            "SELECT COUNT(*) FILTER (WHERE t.status='queued' AND c.delete_at IS NULL), COUNT(*) FILTER (WHERE t.status='done')
              FROM capture_tags t JOIN captures c ON c.id=t.capture_id AND c.digest=t.digest",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -1356,17 +1371,16 @@ impl Library {
     }
 
     pub fn overwrite(&mut self, id: i64, png_bytes: &[u8], image: &DynamicImage) -> Result<Capture> {
-        let (name, app, created_at, archived_at, delete_at, pending): (
+        let (name, app, created_at, archived_at, pending): (
             String,
             String,
             i64,
-            Option<i64>,
             Option<i64>,
             String,
         ) = self
             .db
             .query_row(
-                "SELECT name,app,created_at,archived_at,delete_at,pending FROM captures WHERE id=?1",
+                "SELECT name,app,created_at,archived_at,pending FROM captures WHERE id=?1",
                 [id],
                 |r| {
                     Ok((
@@ -1375,7 +1389,6 @@ impl Library {
                         r.get(2)?,
                         r.get(3)?,
                         r.get(4)?,
-                        r.get(5)?,
                     ))
                 },
             )
@@ -1408,6 +1421,8 @@ impl Library {
             params![id, image.width(), image.height(), thumb, digest],
         )?;
         tx.execute("DELETE FROM captures_fts WHERE rowid=?1", [id])?;
+        // Saving an edit is as deliberate as pressing the save button.
+        Self::mark_saved(&tx, id, &self.root)?;
         tx.commit()?;
         Ok(Capture {
             id,
@@ -1415,7 +1430,7 @@ impl Library {
             app,
             created_at,
             archived_at,
-            delete_at,
+            delete_at: None,
             width: image.width(),
             height: image.height(),
             digest,
@@ -1463,7 +1478,7 @@ impl Library {
             _ => stem,
         };
         let subject = safe_subject(raw_subject);
-        let id = self.save_encoded(png_bytes, image, &subject, &app, timestamp)?;
+        let id = self.save_encoded(png_bytes, image, &subject, &app, timestamp, None)?;
         // The copy may exist because something in the original had to be hidden.
         self.db.execute(
             "INSERT INTO capture_tags(capture_id, digest, status)
@@ -1529,23 +1544,42 @@ impl Library {
             return Ok(true);
         }
         // An interrupted archive move may have published the file before updating SQLite.
-        if entry.pending == "move" {
-            return Ok(file_exists(&self.capture_path(item.id, &item.name, true)?)?);
+        match entry.pending.as_str() {
+            "move" => Ok(file_exists(&self.capture_path(item.id, &item.name, true)?)?),
+            "restore" => Ok(file_exists(&self.capture_path(item.id, &item.name, false)?)?),
+            _ => Ok(false),
         }
-        Ok(false)
+    }
+
+    /// Exempts a capture from expiry. One that had expired into the archive is marked to go back
+    /// to the capture folder; `clean` moves the file.
+    fn mark_saved(tx: &rusqlite::Transaction<'_>, id: i64, root: &Path) -> Result<usize> {
+        let folder = root.to_str().context("저장 경로를 읽을 수 없습니다.")?;
+        Ok(tx.execute(
+            "UPDATE captures SET
+               folder=CASE WHEN archived_at IS NOT NULL AND delete_at IS NOT NULL THEN ?2 ELSE folder END,
+               pending=CASE WHEN archived_at IS NOT NULL AND delete_at IS NOT NULL THEN 'restore'
+                            WHEN pending='trash' THEN '' ELSE pending END,
+               delete_at=NULL
+             WHERE id=?1 AND pending!='save'",
+            params![id, folder],
+        )?)
     }
 
     pub fn set_kept(&mut self, ids: &[i64], kept: bool, timestamp: i64) -> Result<()> {
         ensure!(!ids.is_empty(), "먼저 캡처를 선택하세요.");
         let tx = self.db.transaction()?;
         for id in ids {
-            let updated = tx.execute(
-                "UPDATE captures
-                 SET delete_at=CASE WHEN ?2 THEN NULL ELSE COALESCE(delete_at, ?3) END,
-                     pending=CASE WHEN ?2 AND pending='trash' THEN '' ELSE pending END
-                 WHERE id=?1 AND pending!='save'",
-                params![id, kept, timestamp.saturating_add(RETENTION)],
-            )?;
+            let updated = if kept {
+                Self::mark_saved(&tx, *id, &self.root)?
+            } else {
+                tx.execute(
+                    "UPDATE captures
+                     SET delete_at=COALESCE(delete_at, MAX(created_at + ?2, ?3) + ?4)
+                     WHERE id=?1 AND pending!='save'",
+                    params![id, DAY, timestamp, RETENTION],
+                )?
+            };
             ensure!(updated == 1, "선택한 캡처를 찾을 수 없습니다.");
         }
         Ok(tx.commit()?)
@@ -1694,7 +1728,6 @@ impl Library {
         mut trash_file: impl FnMut(&Path) -> Result<()>,
     ) -> Result<Cleanup> {
         let mut report = Cleanup::default();
-        let mut recent_count = 0;
         for entry in self.entries()? {
             if selected.is_some_and(|ids| entry.pending == "save" || !ids.contains(&entry.item.id))
             {
@@ -1706,12 +1739,8 @@ impl Library {
                         .execute("DELETE FROM captures WHERE id=?1", [entry.item.id])?;
                     return Ok(true);
                 }
-                if entry.item.archived_at.is_none() {
-                    recent_count += 1;
-                }
                 self.clean_entry(
                     &entry,
-                    recent_count,
                     timestamp,
                     selected.is_some(),
                     &mut trash_file,
@@ -1728,7 +1757,6 @@ impl Library {
     fn clean_entry(
         &self,
         e: &Entry,
-        rank: usize,
         time: i64,
         delete_now: bool,
         trash_file: &mut impl FnMut(&Path) -> Result<()>,
@@ -1754,11 +1782,26 @@ impl Library {
         }
         // Finish an interrupted move before applying another deadline to this file.
         if e.pending == "move" {
-            self.archive(e, &recent, &archive, time)?;
+            self.relocate(e, &recent, &archive, Some(time))?;
             if !delete_now {
                 return Ok(true);
             }
             path = &archive;
+        }
+        if e.pending == "restore" {
+            if let Err(error) = self.relocate(e, &archive, &recent, None) {
+                // The capture is safe where it is, so a name clash must not fail every cleanup.
+                if !archive.try_exists()? {
+                    return Err(error);
+                }
+                self.db
+                    .execute("UPDATE captures SET pending='' WHERE id=?1", [c.id])?;
+            } else {
+                path = &recent;
+            }
+            if !delete_now {
+                return Ok(true);
+            }
         }
         let due = c.delete_at.is_some_and(|t| t <= time);
         if delete_now || due || e.pending == "trash" {
@@ -1773,7 +1816,8 @@ impl Library {
             return Ok(true);
         }
         if c.archived_at.is_none()
-            && (rank > RECENT_LIMIT || time.saturating_sub(c.created_at) >= DAY)
+            && c.delete_at.is_some()
+            && time.saturating_sub(c.created_at) >= DAY
         {
             ensure!(
                 !archive.try_exists()?,
@@ -1782,31 +1826,31 @@ impl Library {
             verify(&recent, &e.item.digest)?;
             self.db
                 .execute("UPDATE captures SET pending='move' WHERE id=?1", [c.id])?;
-            return self.archive(e, &recent, &archive, time);
+            return self.relocate(e, &recent, &archive, Some(time));
         }
         Ok(false)
     }
 
-    fn archive(&self, e: &Entry, recent: &Path, archive: &Path, time: i64) -> Result<bool> {
-        if !archive.try_exists()? {
-            verify(recent, &e.item.digest)?;
+    /// Moves a capture's file, then records whether it is in the archive.
+    fn relocate(&self, e: &Entry, from: &Path, to: &Path, archived_at: Option<i64>) -> Result<bool> {
+        if !to.try_exists()? {
+            verify(from, &e.item.digest)?;
             // Stage a copy in the destination directory. Publication must never overwrite a user's file.
-            if fs::hard_link(recent, archive).is_err() && !archive.try_exists()? {
-                let mut tmp =
-                    NamedTempFile::new_in(archive.parent().context("Archive 경로 오류")?)?;
-                io::copy(&mut fs::File::open(recent)?, tmp.as_file_mut())?;
+            if fs::hard_link(from, to).is_err() && !to.try_exists()? {
+                let mut tmp = NamedTempFile::new_in(to.parent().context("저장 폴더 오류")?)?;
+                io::copy(&mut fs::File::open(from)?, tmp.as_file_mut())?;
                 tmp.as_file().sync_all()?;
-                tmp.persist_noclobber(archive)?;
+                tmp.persist_noclobber(to)?;
             }
         }
-        verify(archive, &e.item.digest)?;
-        if recent.try_exists()? {
-            verify(recent, &e.item.digest)?;
-            fs::remove_file(recent)?;
+        verify(to, &e.item.digest)?;
+        if from.try_exists()? {
+            verify(from, &e.item.digest)?;
+            fs::remove_file(from)?;
         }
         self.db.execute(
             "UPDATE captures SET archived_at=?2,pending='' WHERE id=?1",
-            params![e.item.id, time],
+            params![e.item.id, archived_at],
         )?;
         Ok(true)
     }
@@ -1835,7 +1879,9 @@ mod tests {
         let mut lib = library(&dir);
         fs::write(lib.root.join("설계 일정 01.png"), b"external").unwrap();
         let ids: Vec<_> = (0..6).map(|_| save(&mut lib, 100)).collect();
-        assert!(sweep(&mut lib, 100).errors.is_empty());
+        // Taking many captures in a row leaves them all in the recent list for a day.
+        assert!(!sweep(&mut lib, 100 + DAY - 1).changed);
+        assert!(sweep(&mut lib, 100 + DAY).errors.is_empty());
         assert_eq!(
             lib.path(ids[0]).unwrap(),
             lib.root.join("Archive/설계 일정 02.png")
@@ -1844,10 +1890,8 @@ mod tests {
         assert!(lib.thumbnail(ids[0]).unwrap().starts_with(b"\x89PNG"));
         drop(lib);
         let mut lib = library(&dir);
-        assert!(!sweep(&mut lib, 100 + DAY - 1).changed);
-        assert!(sweep(&mut lib, 100 + DAY).changed);
-        assert!(!sweep(&mut lib, 100 + RETENTION - 1).changed);
-        assert!(sweep(&mut lib, 100 + RETENTION).changed);
+        assert!(!sweep(&mut lib, 100 + DAY + RETENTION - 1).changed);
+        assert!(sweep(&mut lib, 100 + DAY + RETENTION).changed);
         assert!(lib.list().unwrap().is_empty());
         assert_eq!(
             fs::read(lib.root.join("설계 일정 01.png")).unwrap(),
@@ -1858,7 +1902,7 @@ mod tests {
     }
 
     #[test]
-    fn keeping_captures_is_atomic_and_survives_archive() {
+    fn saved_captures_never_expire_and_unsaved_ones_pass_through_the_archive() {
         let dir = tempdir().unwrap();
         let mut lib = library(&dir);
         let a = save(&mut lib, 0);
@@ -1868,20 +1912,60 @@ mod tests {
             .list()
             .unwrap()
             .iter()
-            .all(|e| e.delete_at == Some(RETENTION)));
+            .all(|e| e.delete_at == Some(DAY + RETENTION)));
         lib.set_kept(&[a], true, 1).unwrap();
-        sweep(&mut lib, DAY);
+        assert!(sweep(&mut lib, DAY).changed);
+        assert!(lib.get(a).unwrap().archived_at.is_none());
+        assert!(lib.get(b).unwrap().archived_at.is_some());
         drop(lib);
         let mut lib = library(&dir);
-        assert!(!sweep(&mut lib, RETENTION - 1).changed);
-        assert!(sweep(&mut lib, RETENTION).changed);
+        assert!(!sweep(&mut lib, DAY + RETENTION - 1).changed);
+        assert!(sweep(&mut lib, DAY + RETENTION).changed);
         assert!(lib.path(a).is_ok());
         assert!(lib.path(b).is_err());
-        lib.set_kept(&[a], false, RETENTION).unwrap();
-        lib.set_kept(&[a], false, RETENTION + DAY).unwrap();
-        assert!(!sweep(&mut lib, 2 * RETENTION - 1).changed);
-        assert!(sweep(&mut lib, 2 * RETENTION).changed);
+
+        // Giving up a saved capture after its first day archives it for a full retention period.
+        let later = 2 * RETENTION;
+        lib.set_kept(&[a], false, later).unwrap();
+        lib.set_kept(&[a], false, later + DAY).unwrap();
+        assert!(sweep(&mut lib, later).changed);
+        assert!(lib.get(a).unwrap().archived_at.is_some());
+        assert!(!sweep(&mut lib, later + RETENTION - 1).changed);
+        assert!(sweep(&mut lib, later + RETENTION).changed);
         assert!(lib.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn saving_from_the_archive_brings_the_file_back() {
+        let dir = tempdir().unwrap();
+        let mut lib = library(&dir);
+        let id = save(&mut lib, 0);
+        let recent = lib.path(id).unwrap();
+        sweep(&mut lib, DAY);
+        let archive = lib.path(id).unwrap();
+        assert_ne!(recent, archive);
+
+        lib.set_kept(&[id], true, DAY).unwrap();
+        // An interrupted move back is finished on the next start.
+        fs::rename(&archive, &recent).unwrap();
+        drop(lib);
+        let mut lib = library(&dir);
+        assert_eq!(lib.list().unwrap().len(), 1);
+        assert!(sweep(&mut lib, DAY).errors.is_empty());
+        assert_eq!(lib.path(id).unwrap(), recent);
+        assert!(!archive.exists());
+        assert!(!sweep(&mut lib, 10 * RETENTION).changed);
+
+        // A file with the same name in the capture folder stays; the capture remains archived.
+        lib.set_kept(&[id], false, DAY).unwrap();
+        sweep(&mut lib, DAY);
+        fs::write(&recent, b"user-file").unwrap();
+        lib.set_kept(&[id], true, DAY).unwrap();
+        assert!(sweep(&mut lib, DAY).errors.is_empty());
+        assert_eq!(lib.path(id).unwrap(), archive);
+        assert!(lib.get(id).unwrap().delete_at.is_none());
+        assert_eq!(fs::read(&recent).unwrap(), b"user-file");
+        assert!(!sweep(&mut lib, 10 * RETENTION).changed);
     }
 
     #[test]
@@ -1909,7 +1993,6 @@ mod tests {
         let dir = tempdir().unwrap();
         let mut lib = library(&dir);
         let archived = save(&mut lib, 0);
-        lib.set_kept(&[archived], true, 1).unwrap();
         assert!(sweep(&mut lib, DAY).changed);
         let recent = save(&mut lib, DAY + 1);
         let retained = save(&mut lib, DAY + 2);
@@ -1980,20 +2063,21 @@ mod tests {
         fs::remove_file(&archive).unwrap();
         assert!(sweep(&mut lib, 11 + DAY).changed);
         let result = lib
-            .clean_with(10 + RETENTION, |_| anyhow::bail!("locked"))
+            .clean_with(10 + DAY + RETENTION, |_| anyhow::bail!("locked"))
             .unwrap();
         assert!(!result.errors.is_empty());
         assert!(lib.path(id).is_ok());
-        lib.set_kept(&[id], true, 10 + RETENTION).unwrap();
-        assert!(!sweep(&mut lib, 11 + RETENTION).changed);
-        fs::write(&archive, b"replacement").unwrap();
+        lib.set_kept(&[id], true, 11 + DAY + RETENTION).unwrap();
+        assert!(sweep(&mut lib, 11 + DAY + RETENTION).errors.is_empty());
+        assert_eq!(lib.path(id).unwrap(), recent);
+        fs::write(&recent, b"replacement").unwrap();
         let selected = HashSet::from([id]);
         assert!(!lib
-            .clean_entries(11 + RETENTION, Some(&selected), |_| Ok(()))
+            .clean_entries(12 + DAY + RETENTION, Some(&selected), |_| Ok(()))
             .unwrap()
             .errors
             .is_empty());
-        assert_eq!(fs::read(&archive).unwrap(), b"replacement");
+        assert_eq!(fs::read(&recent).unwrap(), b"replacement");
     }
 
     #[test]
@@ -2208,6 +2292,10 @@ mod tests {
         assert_eq!(lib.list().unwrap()[0].width, 6);
         assert!(lib.thumbnail(id).unwrap().starts_with(b"\x89PNG"));
 
+        // Saving an edit keeps the capture.
+        assert!(updated.delete_at.is_none());
+        assert!(!sweep(&mut lib, 100 + DAY).changed);
+        lib.set_kept(&[id], false, 100 + DAY).unwrap();
         let report = sweep(&mut lib, 100 + DAY);
         assert!(report.changed);
         assert!(report.errors.is_empty());
@@ -2220,6 +2308,9 @@ mod tests {
         let updated2 = lib.overwrite(id, &edited2_bytes, &edited2).unwrap();
         assert!(updated2.archived_at.is_some());
         assert_eq!((updated2.width, updated2.height), (8, 5));
+        assert_eq!(fs::read(lib.path(id).unwrap()).unwrap(), edited2_bytes);
+        assert!(sweep(&mut lib, 100 + DAY).errors.is_empty());
+        assert_eq!(lib.path(id).unwrap(), lib.root.join("설계 일정 01.png"));
         assert_eq!(fs::read(lib.path(id).unwrap()).unwrap(), edited2_bytes);
 
         lib.db
@@ -2242,11 +2333,12 @@ mod tests {
         let new = save(&mut lib, 2);
         assert!(lib.path(old).unwrap().starts_with(&legacy));
         assert!(lib.path(new).unwrap().starts_with(&desktop));
-        for t in 3..=7 {
-            save(&mut lib, t);
-        }
-        assert!(sweep(&mut lib, 8).errors.is_empty());
+        assert!(sweep(&mut lib, DAY + 2).errors.is_empty());
         assert!(lib.path(new).unwrap().starts_with(legacy.join("Archive")));
+        lib.set_kept(&[old, new], true, DAY + 2).unwrap();
+        assert!(sweep(&mut lib, DAY + 2).errors.is_empty());
+        assert!(lib.path(old).unwrap().starts_with(&desktop));
+        assert!(lib.path(new).unwrap().starts_with(&desktop));
     }
 
     #[test]
@@ -2479,6 +2571,13 @@ mod tests {
         };
         let id = save(&mut lib, 100);
         let other = save(&mut lib, 110);
+        // Only saved captures are ever sent.
+        assert!(lib.untagged().unwrap().is_empty());
+        lib.queue_tags(&[id], 210).unwrap();
+        assert_eq!(next(&lib), None);
+        assert_eq!(lib.tag_counts().unwrap(), (0, 0));
+        lib.cancel_queued_tags().unwrap();
+        lib.set_kept(&[id, other], true, 110).unwrap();
         assert_eq!(lib.untagged().unwrap().len(), 2);
         lib.queue_tags(&[id], 220).unwrap();
         assert_eq!(next(&lib), Some((id, 220)));

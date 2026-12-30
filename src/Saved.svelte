@@ -1,137 +1,127 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { History, Pencil, Trash2 } from '@lucide/svelte';
-  import { invoke, listen, type Toast } from './api';
+  import { Image as ImageIcon, PenLine, Trash2 } from '@lucide/svelte';
+  import { invoke, listen, type Capture, type Toast } from './api';
 
-  let shot = $state<Toast | null>(null);
-  let preview = $state('');
-  let dragError = $state('');
-  let toastStatus = $state('');
-  let toastStatusError = $state(false);
-  let deleting = $state(false);
-  let statusTimer: ReturnType<typeof setTimeout> | undefined;
-  let gesture: { pointer: number; x: number; y: number; id: number } | null = null;
+  let item = $state<Capture | null>(null);
+  let url = $state('');
+  let busy = $state(false);
+  let error = $state('');
+  let errorTimer: ReturnType<typeof setTimeout> | undefined;
+  let gesture: { pointer: number; x: number; y: number } | null = null;
   let didDrag = false;
+  let hovering = false;
+  const saved = $derived(item?.deleteAt === null);
 
-  function setToastStatus(text: string, error = false, duration = 3200) {
-    clearTimeout(statusTimer);
-    toastStatus = text;
-    toastStatusError = error;
-    if (duration > 0) {
-      statusTimer = setTimeout(() => {
-        toastStatus = '';
-        toastStatusError = false;
-      }, duration);
-    }
+  function fail(e: unknown) {
+    clearTimeout(errorTimer);
+    error = String(e);
+    errorTimer = setTimeout(() => (error = ''), 4500);
   }
-
-  // Moves the capture to the trash; the backend closes this toast on success.
-  async function remove(e: MouseEvent) {
-    e.stopPropagation();
-    if (!shot || deleting) return;
-    const id = shot.id;
-    deleting = true;
+  async function act(action: (id: number) => Promise<unknown>) {
+    if (busy || !item) return;
+    busy = true;
     try {
-      await invoke('delete_captures', { ids: [id] });
-    } catch (error) {
-      if (shot?.id === id) setToastStatus(String(error), true, 4500);
+      await action(item.id);
+    } catch (e) {
+      fail(e);
     } finally {
-      deleting = false;
+      busy = false;
     }
   }
+  const save = () =>
+    act(async (id) => {
+      const kept = !saved;
+      await invoke('set_capture_kept', { ids: [id], kept });
+      if (item?.id === id) item.deleteAt = kept ? null : 0;
+    });
+  const edit = () => act((id) => invoke('open_preview', { ids: [id], edit: true }));
+  // Moves the capture to the trash; the backend closes the window.
+  const remove = () => act((id) => invoke('delete_captures', { ids: [id] }));
 
   function startGesture(e: PointerEvent) {
-    if (!shot || e.button !== 0 || !e.isPrimary) return;
     didDrag = false;
-    dragError = '';
-    gesture = { pointer: e.pointerId, x: e.clientX, y: e.clientY, id: shot.id };
+    if (e.button !== 0 || !e.isPrimary) return;
+    gesture = { pointer: e.pointerId, x: e.clientX, y: e.clientY };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   }
   function moveGesture(e: PointerEvent) {
-    if (!gesture || gesture.pointer !== e.pointerId || !(e.buttons & 1)) return;
-    const { id, x, y } = gesture;
-    if (shot?.id !== id || Math.hypot(e.clientX - x, e.clientY - y) < 5) return;
+    if (!item || !gesture || gesture.pointer !== e.pointerId || !(e.buttons & 1)) return;
+    if (Math.hypot(e.clientX - gesture.x, e.clientY - gesture.y) < 5) return;
     gesture = null;
     didDrag = true;
-    void invoke('drag_files', { ids: [id] }).catch((error) => {
-      if (shot?.id === id) dragError = String(error);
-    });
+    void invoke('drag_files', { ids: [item.id] }).catch(fail);
   }
   function endGesture(e: PointerEvent) {
     if (gesture?.pointer === e.pointerId) gesture = null;
   }
   function openHistory(e: MouseEvent) {
-    if (shot && (!didDrag || e.detail === 0)) {
-      void invoke('open_history', { captureId: shot.id });
-    }
+    if (item && (!didDrag || e.detail === 0)) void invoke('open_history', { captureId: item.id });
     didDrag = false;
   }
-  function onEnter() {
-    if (shot) void invoke('set_toast_hover', { id: shot.id, hovered: true });
-  }
-  function onLeave() {
-    if (shot) void invoke('set_toast_hover', { id: shot.id, hovered: false });
+  // The window can appear under the pointer without an enter event, so moves count too.
+  function hover(value: boolean) {
+    if (hovering === value) return;
+    hovering = value;
+    void invoke('set_toast_hover', { hovered: value });
   }
 
   onMount(() => {
     let newest = 0;
     let mounted = true;
-    let currentUrl = '';
 
-    async function display(info: Toast | null) {
-      if (!info || info.id <= newest || !mounted) return;
-      newest = info.id;
-      let url = '';
+    async function display({ revision, item: next }: Toast) {
+      if (!next || revision <= newest || !mounted) return;
+      newest = revision;
+      let loaded = '';
       try {
-        const bytes = await invoke<ArrayBuffer>('thumbnail', { id: info.id });
-        url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+        const bytes = await invoke<ArrayBuffer>('thumbnail', { id: next.id });
+        loaded = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
         const image = new Image();
-        image.src = url;
+        image.src = loaded;
         await image.decode();
       } catch {
-        URL.revokeObjectURL(url);
-        url = '';
+        URL.revokeObjectURL(loaded);
+        loaded = '';
       }
-      if (!mounted || newest !== info.id) {
-        URL.revokeObjectURL(url);
+      if (!mounted || newest !== revision) {
+        URL.revokeObjectURL(loaded);
         return;
       }
-      URL.revokeObjectURL(currentUrl);
-      currentUrl = url;
-      preview = url;
-      shot = info;
-      dragError = '';
-      clearTimeout(statusTimer);
-      toastStatus = '';
-      toastStatusError = false;
-      deleting = false;
+      const old = url;
+      url = loaded;
+      item = next;
+      error = '';
+      hovering = false;
       await tick();
-      await invoke('present_toast', { id: info.id });
+      URL.revokeObjectURL(old);
+      await invoke('present_toast', { revision });
     }
 
-    const listener = listen<Toast>('saved', e => void display(e.payload));
-    void listener.then(() => invoke<Toast | null>('last_toast')).then(display);
+    const listener = listen<Toast>('toast-changed', (e) => void display(e.payload));
+    void listener.then(() => invoke<Toast>('current_toast')).then(display);
     return () => {
       mounted = false;
-      clearTimeout(statusTimer);
-      URL.revokeObjectURL(currentUrl);
-      void listener.then(off => off());
+      clearTimeout(errorTimer);
+      URL.revokeObjectURL(url);
+      void listener.then((off) => off());
     };
   });
 </script>
 
-{#if shot}
+{#if item}
   <div
-    class="saved-toast-shell"
+    class="toast-tray"
     role="group"
-    aria-label="저장된 캡처 알림"
-    onpointerenter={onEnter}
-    onpointerleave={onLeave}
+    aria-label="방금 찍은 캡처"
+    onpointerenter={() => hover(true)}
+    onpointermove={() => hover(true)}
+    onpointerleave={() => hover(false)}
   >
     <button
-      class="saved-toast"
-      aria-label={shot.name + ' 저장됨. 최근 캡처 열기'}
-      title={dragError || toastStatus || '클릭해 최근 캡처 열기 · 끌어 첨부'}
+      class="toast-image"
+      aria-label={item.name + ' 최근 캡처에서 보기'}
+      title="끌어서 첨부 · 클릭해 최근 캡처 열기"
       onpointerdown={startGesture}
       onpointermove={moveGesture}
       onpointerup={endGesture}
@@ -139,55 +129,37 @@
       onlostpointercapture={endGesture}
       onclick={openHistory}
     >
-      {#if preview}
-        <img src={preview} alt="" draggable="false" />
+      {#if url}
+        <img src={url} alt="" draggable="false" />
       {:else}
-        <span class="toast-fallback">캡처 저장됨</span>
-      {/if}
-      {#if dragError}
-        <span class="toast-caption toast-error" role="status">파일을 끌어 놓을 수 없어요.</span>
-      {:else if toastStatus}
-        <span
-          class="toast-caption toast-status"
-          class:toast-error={toastStatusError}
-          role="status"
-        >{toastStatus}</span>
-      {:else if preview}
-        <span class="toast-caption">{shot.name}</span>
+        <ImageIcon size={22} aria-hidden="true" />
       {/if}
     </button>
     <div class="toast-actions">
       <button
-        class="toast-action-btn"
-        title="최근 캡처 열기"
-        aria-label="최근 캡처 열기"
-        onpointerdown={(e) => e.stopPropagation()}
-        onclick={() => { if (shot) void invoke('open_history', { captureId: shot.id }); }}
+        class="toast-save"
+        aria-pressed={saved}
+        disabled={busy}
+        title={saved
+          ? '저장했어요. 다시 누르면 임시로 돌아가요'
+          : '저장하면 자동으로 지워지지 않아요'}
+        onclick={save}>{saved ? '저장됨' : '저장'}</button
       >
-        <History size={13} />
-      </button>
       <button
-        class="toast-action-btn"
-        title="미리보기 · 주석 편집 · 텍스트 복사"
-        aria-label={shot.name + ' 편집 및 텍스트 복사'}
-        onpointerdown={(e) => e.stopPropagation()}
-        onclick={(e) => {
-          e.stopPropagation();
-          if (shot) void invoke('open_preview', { ids: [shot.id], edit: true });
-        }}
+        class="toast-icon"
+        title="편집"
+        aria-label={item.name + ' 편집'}
+        disabled={busy}
+        onclick={edit}><PenLine size={14} /></button
       >
-        <Pencil size={12} /> <span>편집</span>
-      </button>
       <button
-        class="toast-action-btn toast-delete-btn"
+        class="toast-icon danger-action"
         title="휴지통으로 삭제"
-        aria-label={shot.name + ' 삭제'}
-        disabled={deleting}
-        onpointerdown={(e) => e.stopPropagation()}
-        onclick={remove}
+        aria-label={item.name + ' 삭제'}
+        disabled={busy}
+        onclick={remove}><Trash2 size={14} /></button
       >
-        <Trash2 size={12} /> <span>삭제</span>
-      </button>
     </div>
+    {#if error}<p class="toast-error" role="alert">{error}</p>{/if}
   </div>
 {/if}

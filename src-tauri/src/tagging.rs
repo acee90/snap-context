@@ -451,12 +451,17 @@ impl Tagger {
 }
 
 /// Called after a capture is saved or edited. Does nothing unless tagging is on.
+/// Queues a capture the user saved. Temporary ones never leave the device.
 pub fn enqueue(app: &AppHandle, id: i64) {
     let state = app.state::<Desktop>();
     let result = (|| -> Result<bool> {
         let mut library = state.library.lock();
         let config = Config::load(&library)?;
-        if !config.enabled || config.excludes(&library.get(id)?.app) {
+        if !config.enabled {
+            return Ok(false);
+        }
+        let capture = library.get(id)?;
+        if capture.delete_at.is_some() || config.excludes(&capture.app) {
             return Ok(false);
         }
         library.queue_tags(&[id], now() + DEADLINE)?;
@@ -671,7 +676,9 @@ impl Worker {
         {
             let library = state.library.lock();
             let unchanged = |c: &Candidate| {
-                !is_open(&state, c.id) && library.get(c.id).is_ok_and(|now| now.digest == c.digest)
+                !is_open(&state, c.id) && library
+                        .get(c.id)
+                        .is_ok_and(|now| now.digest == c.digest && now.delete_at.is_none())
             };
             if !Config::load(&library)?.enabled || !picked.iter().all(unchanged) {
                 return Ok(Some(Duration::ZERO));

@@ -68,6 +68,7 @@ button svg,
   background: var(--paper);
 }
 .history-shell,
+.toast-tray,
 .overlay {
   --ink: #202b38;
   --muted: #536478;
@@ -79,7 +80,8 @@ button svg,
   --selected: #e6eef9;
   --selection-edge: #426fa5;
 }
-.history-shell {
+.history-shell,
+.toast-tray {
   --paper: #f7f9fc;
   --warning-ink: #815224;
   --danger-ink: #973d30;
@@ -301,17 +303,15 @@ kbd {
 .library-filter {
   flex: none;
   display: flex;
-  align-items: center;
-  gap: 10px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
   padding: 8px var(--gutter) 0;
 }
 .library-filter p {
-  flex: 1;
-  min-width: 0;
   color: var(--muted);
   font-size: 11px;
   line-height: 1.4;
-  text-align: right;
   word-break: keep-all;
 }
 .filter-tabs {
@@ -1234,6 +1234,16 @@ footer > span {
   stroke-linecap: round;
 }
 .dimensions,
+.drag-hint {
+  position: absolute;
+  padding: 4px 9px;
+  border-radius: 6px;
+  color: var(--surface);
+  background: #202b38;
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+}
 .capture-hint {
   color: var(--surface);
   background: var(--ink);
@@ -1271,6 +1281,9 @@ footer > span {
   border-radius: 10px;
   padding: 4px;
   box-shadow: 0 4px 14px #14253c33;
+}
+.overlay > .pick-bar {
+  position: absolute;
 }
 .modebar button {
   display: inline-flex;
@@ -1337,85 +1350,77 @@ footer > span {
   color: var(--line);
   font-size: 10px;
 }
-.saved-toast-shell {
+.toast-tray {
   position: relative;
-  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   height: 100%;
+  padding: 7px;
+  background: var(--toolbar);
+  border: 1px solid var(--selection-edge);
 }
-.saved-toast {
-  position: relative;
-  display: block;
-  width: 100%;
-  height: 100%;
-  padding: 2px;
+.toast-image {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   overflow: hidden;
-  background: #eef1ef;
-  border: 1px solid #bbc4be;
+  color: var(--muted);
+  background: var(--thumb-ground);
+  border: 1px solid var(--line);
+  border-radius: 6px;
   cursor: grab;
 }
-.saved-toast:active { cursor: grabbing; }
-.saved-toast img {
+.toast-image:active { cursor: grabbing; }
+.toast-image:hover { border-color: var(--selection-edge); }
+.toast-image img {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: contain;
 }
-.toast-caption {
-  position: absolute;
-  inset: auto 3px 3px;
-  padding: 5px 7px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: left;
-  font-size: 11px;
-  color: white;
-  background: #18251ed9;
-  opacity: 0;
-  transition: opacity 0.12s ease;
-  pointer-events: none;
-}
 .toast-actions {
-  position: absolute;
-  top: 6px;
-  right: 6px;
+  flex: none;
   display: flex;
   align-items: center;
-  gap: 4px;
-  opacity: 0;
-  transition: opacity 0.12s ease;
+  gap: 2px;
 }
-.toast-action-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 7px;
+.toast-save {
+  flex: 1;
+  height: 28px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
   border-radius: 6px;
+}
+.toast-save:hover:not(:disabled) { border-color: var(--selection-edge); }
+.toast-save[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--selected);
+  border-color: var(--selection-edge);
+}
+.toast-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+}
+.toast-icon:hover:not(:disabled) { background: var(--surface); }
+.toast-error {
+  position: absolute;
+  inset: auto 7px 7px;
+  padding: 6px 8px;
   font-size: 11px;
-  font-weight: 640;
-  color: #fff;
-  background: #18251ed9;
-  border: 1px solid #ffffff38;
-  box-shadow: 0 2px 6px #00000033;
-  transition: background 0.12s ease;
+  color: var(--surface);
+  background: var(--danger-ink);
+  border-radius: 6px;
 }
-.toast-action-btn:hover:not(:disabled) {
-  background: #254f82;
-}
-.toast-action-btn.toast-delete-btn:hover:not(:disabled) {
-  background: #a8352a;
-}
-.saved-toast-shell:hover .toast-caption,
-.saved-toast-shell:focus-within .toast-caption,
-.saved-toast-shell:hover .toast-actions,
-.saved-toast-shell:focus-within .toast-actions,
-.toast-caption.toast-status,
-.toast-caption.toast-error { opacity: 1; }
-.toast-caption.toast-error {
-  background: #7f2a20e6;
-}
-.toast-fallback { font-size: 12px; }
 .discard-dialog {
   border: 1px solid var(--line);
   border-radius: 10px;
