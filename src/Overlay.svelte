@@ -75,14 +75,16 @@
     const { x, y, w, h } = picked.box;
     const [top, bottom] = [y * innerHeight, (y + h) * innerHeight];
     const left = (x + w) * innerWidth - barWidth;
+    // The shutter sticks out of the bar, so leave room for it.
+    const gap = 18;
     return {
       left: Math.max(8, Math.min(left, innerWidth - barWidth - 8)),
       top:
-        bottom + barHeight + 16 <= innerHeight
-          ? bottom + 8
-          : top - barHeight - 8 >= 8
-            ? top - barHeight - 8
-            : Math.min(bottom, innerHeight) - barHeight - 8,
+        bottom + barHeight + gap * 2 <= innerHeight
+          ? bottom + gap
+          : top - barHeight - gap * 2 >= 0
+            ? top - barHeight - gap
+            : Math.min(bottom, innerHeight) - barHeight - gap,
     };
   });
   const message = $derived(
@@ -321,14 +323,14 @@
   }}
 />
 {#snippet actions(mac: boolean)}
-  <button class="pick-cancel" aria-label="취소" title="취소 (Esc)" onclick={cancel}
-    ><X size={17} aria-hidden="true" /></button
-  >
-  <button class="pick-copy" title="저장하지 않고 클립보드에만 복사" onclick={() => finish(false)}>
-    <Copy size={16} aria-hidden="true" />복사<small>{mac ? '⌘C' : 'Ctrl+C'}</small>
+  <button class="pick-side" title="아무것도 남기지 않고 닫기" onclick={cancel}>
+    <X size={16} aria-hidden="true" />취소<small>Esc</small>
   </button>
-  <button class="pick-shoot" title="저장하고 오른쪽 아래에 미리보기 표시" onclick={() => finish(true)}>
-    <span class="shutter" aria-hidden="true"></span>캡처<small>Enter</small>
+  <button class="shutter" title="저장하고 오른쪽 아래에 미리보기 표시" onclick={() => finish(true)}>
+    <span>캡처<small>Enter</small></span>
+  </button>
+  <button class="pick-side" title="저장하지 않고 클립보드에만 복사" onclick={() => finish(false)}>
+    <Copy size={15} aria-hidden="true" />복사<small>{mac ? '⌘C' : 'Ctrl+C'}</small>
   </button>
 {/snippet}
 {#if frame}
