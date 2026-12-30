@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { getCurrentWindow } from '@tauri-apps/api/window';
-  import { Scan, AppWindow, Monitor, Lasso, X } from '@lucide/svelte';
+  import { Scan, AppWindow, Monitor, Lasso, X, Copy } from '@lucide/svelte';
   import { invoke, listen, type Mode, type Frame, type Point, type Rect } from './api';
   import { keyLabel, matches } from './keymap.svelte';
   import { loose, snap, type Snapped } from './snap';
@@ -75,16 +75,37 @@
     const { x, y, w, h } = picked.box;
     const [top, bottom] = [y * innerHeight, (y + h) * innerHeight];
     const left = (x + w) * innerWidth - barWidth;
+    // The shutter sticks out of the bar, so leave room for it.
+    const gap = 18;
     return {
       left: Math.max(8, Math.min(left, innerWidth - barWidth - 8)),
       top:
-        bottom + barHeight + 16 <= innerHeight
-          ? bottom + 8
-          : top - barHeight - 8 >= 8
-            ? top - barHeight - 8
-            : Math.min(bottom, innerHeight) - barHeight - 8,
+        bottom + barHeight + gap * 2 <= innerHeight
+          ? bottom + gap
+          : top - barHeight - gap * 2 >= 0
+            ? top - barHeight - gap
+            : Math.min(bottom, innerHeight) - barHeight - gap,
     };
   });
+  let labelWidth = $state(0),
+    labelHeight = $state(0);
+  // Above the area so it hides nothing, else beside it; inside only when neither is free.
+  const label = $derived.by(() => {
+    if (!rect || !(start || (picked && mode === 'region'))) return null;
+    const top = rect.y * innerHeight;
+    const left = Math.max(4, Math.min(rect.x * innerWidth, innerWidth - labelWidth - 4));
+    const above = top - labelHeight - 6;
+    const underBar = bar && bar.top < top && bar.left < left + labelWidth + 8;
+    if (above >= 4 && !underBar) return { left, top: above };
+    const beside = rect.x * innerWidth - labelWidth - 6;
+    if (beside >= 4) return { left: beside, top: Math.min(top, innerHeight - labelHeight - 4) };
+    return { left: left + 6, top: top + 6 };
+  });
+  const announcement = $derived(
+    picked
+      ? `${mode === 'window' ? '창을' : '영역을'} 골랐어요. Enter로 캡처, ${frame?.mac ? 'Command C' : 'Ctrl C'}로 복사, Esc로 취소.`
+      : hint,
+  );
   const message = $derived(
     hint ||
       (mode === 'region'
@@ -321,13 +342,24 @@
   }}
 />
 {#snippet actions(mac: boolean)}
-  <button title="아무것도 남기지 않고 닫기" onclick={cancel}>취소 <kbd>Esc</kbd></button>
-  <button title="저장하지 않고 클립보드에만 복사" onclick={() => finish(false)}
-    >복사 <kbd>{mac ? '⌘C' : 'Ctrl+C'}</kbd></button
+  <!-- Icons only, so the name and key show at once on hover instead of a slow native tooltip. -->
+  <button class="pick-side" aria-label="취소" data-tip="취소  Esc" onclick={cancel}>
+    <X size={20} aria-hidden="true" />
+  </button>
+  <button
+    class="shutter"
+    aria-label="캡처"
+    data-tip="캡처  Enter"
+    onclick={() => finish(true)}><span></span></button
   >
-  <button class="current" title="저장하고 오른쪽 아래에 미리보기 표시" onclick={() => finish(true)}
-    >캡처 <kbd>Enter</kbd></button
+  <button
+    class="pick-side"
+    aria-label="클립보드에만 복사"
+    data-tip={'복사만  ' + (mac ? '⌘C' : 'Ctrl+C')}
+    onclick={() => finish(false)}
   >
+    <Copy size={18} aria-hidden="true" />
+  </button>
 {/snippet}
 {#if frame}
   <div class="overlay" class:mac={frame.mac}>
@@ -372,16 +404,15 @@
             </mask></defs
           >
           <rect class="selection-shade" width="1000" height="1000" mask="url(#cut)" />
-          {#if rect}<rect
-              x={rect.x * 1000}
-              y={rect.y * 1000}
-              width={rect.w * 1000}
-              height={rect.h * 1000}
-              fill="none"
-              stroke="white"
-              stroke-width="1.5"
-              vector-effect="non-scaling-stroke"
-            />
+          {#if rect}
+            {#each ['outline-edge', 'outline'] as line}<rect
+                class={line}
+                x={rect.x * 1000}
+                y={rect.y * 1000}
+                width={rect.w * 1000}
+                height={rect.h * 1000}
+                vector-effect="non-scaling-stroke"
+              />{/each}
             {#each [start, end] as c}
               {#if c?.onX}<path
                   class="snapped"
@@ -408,19 +439,20 @@
                 vector-effect="non-scaling-stroke"
               />{/if}
             <path class="snap-point" d="M{x} {y}h0" vector-effect="non-scaling-stroke" />
-          {:else if path.length > 1}<polyline
-              points={path.map((p) => p.x * 1000 + ',' + p.y * 1000).join(' ')}
-              fill="none"
-              stroke="white"
-              stroke-width="1.5"
-              vector-effect="non-scaling-stroke"
-            />{/if}
+          {:else if path.length > 1}
+            {#each ['outline-edge', 'outline'] as line}<polyline
+                class={line}
+                points={path.map((p) => p.x * 1000 + ',' + p.y * 1000).join(' ')}
+                vector-effect="non-scaling-stroke"
+              />{/each}{/if}
         </svg>
       {/if}
-      {#if rect && (start || (picked && mode === 'region'))}<span
+      {#if rect && label}<span
           class="dimensions"
-          style:left={Math.min(rect.x + 0.005, 0.83) * 100 + '%'}
-          style:top={Math.min(rect.y + 0.006, 0.94) * 100 + '%'}
+          bind:offsetWidth={labelWidth}
+          bind:offsetHeight={labelHeight}
+          style:left={label.left + 'px'}
+          style:top={label.top + 'px'}
         >
           {Math.round(rect.w * frame.width)} × {Math.round(rect.h * frame.height)}
         </span>{/if}
@@ -431,9 +463,11 @@
           >오른쪽 클릭으로 취소</span
         >{/if}
     </div>
+    <p class="overlay-announcement" role="status">{announcement}</p>
     {#if bar && !busy}
       <div
-        class="modebar pick-bar"
+        class="pick-bar"
+        class:tips-above={bar.top + barHeight + 48 > innerHeight}
         role="group"
         aria-label="선택한 영역"
         bind:offsetWidth={barWidth}
@@ -467,7 +501,7 @@
           >
         </div>
         {#if mode === 'screen'}
-          <div class="modebar pick-bar" role="group" aria-label="전체 화면">
+          <div class="pick-bar" role="group" aria-label="전체 화면">
             {@render actions(frame.mac)}
           </div>
         {/if}

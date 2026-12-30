@@ -71,10 +71,11 @@ struct CaptureInfo {
     frame: FrameInfo,
 }
 
-/// The latest capture, shown in the bottom-right window.
+/// The bottom-right window: the latest capture, or a short note after copying without saving.
 #[derive(Default)]
 struct Toast {
     id: Option<i64>,
+    copied: bool,
     monitor: Option<tauri::Monitor>,
     revision: u64,
 }
@@ -83,6 +84,7 @@ struct Toast {
 struct ToastView {
     revision: u64,
     item: Option<Capture>,
+    copied: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -499,8 +501,10 @@ fn run_ocr_for_capture(app: &AppHandle, id: i64) {
 
 /// The window keeps one size whatever the screenshot's aspect ratio; the image is letterboxed
 /// inside it.
-const TOAST_SIZE: LogicalSize<u32> = LogicalSize::new(188, 152);
+const TOAST_SIZE: LogicalSize<u32> = LogicalSize::new(188, 174);
 const TOAST_TIME: Duration = Duration::from_secs(7);
+const COPIED_SIZE: LogicalSize<u32> = LogicalSize::new(196, 44);
+const COPIED_TIME: Duration = Duration::from_secs(2);
 
 /// Hides the window and stops its timer. The capture comes back with `refresh_toast`.
 fn hide_toast(app: &AppHandle) -> Result<()> {
@@ -517,6 +521,7 @@ fn dismiss_toast(app: &AppHandle) -> Result<()> {
     let state = app.state::<Desktop>();
     let mut toast = state.toast.lock();
     toast.id = None;
+    toast.copied = false;
     toast.revision += 1;
     hide_toast(app)
 }
@@ -524,23 +529,27 @@ fn dismiss_toast(app: &AppHandle) -> Result<()> {
 /// Sends the current capture to the window, which calls `present_toast` once it has drawn it.
 fn refresh_toast(app: &AppHandle) -> Result<()> {
     let view = toast_view(&app.state::<Desktop>());
-    if view.item.is_none() {
+    if view.item.is_none() && !view.copied {
         return dismiss_toast(app);
     }
     Ok(app.emit_to("toast", "toast-changed", view)?)
 }
 
 fn toast_view(state: &Desktop) -> ToastView {
-    let (id, revision) = {
+    let (id, copied, revision) = {
         let mut toast = state.toast.lock();
         toast.revision += 1;
-        (toast.id, toast.revision)
+        (toast.id, toast.copied, toast.revision)
     };
     let item = id.and_then(|id| state.library.lock().get(id).ok());
-    ToastView { revision, item }
+    ToastView {
+        revision,
+        item,
+        copied,
+    }
 }
 
-fn schedule_toast_dismiss(app: &AppHandle) {
+fn schedule_toast_dismiss(app: &AppHandle, after: Duration) {
     let target_gen = {
         let state = app.state::<Desktop>();
         let mut hover = state.toast_hover.lock();
@@ -549,7 +558,7 @@ fn schedule_toast_dismiss(app: &AppHandle) {
     };
     let handle = app.clone();
     thread::spawn(move || {
-        thread::sleep(TOAST_TIME);
+        thread::sleep(after);
         let app_ref = handle.clone();
         let _ = handle.run_on_main_thread(move || {
             let state = app_ref.state::<Desktop>();
@@ -577,11 +586,15 @@ fn present_toast(app: AppHandle, revision: u64) -> Ui<()> {
         return Ok(());
     }
     let current = state.toast.lock();
-    if current.revision != revision || current.id.is_none() {
+    if current.revision != revision || (current.id.is_none() && !current.copied) {
         return Ok(());
     }
     let toast = window(&app, "toast")?;
-    let size = TOAST_SIZE;
+    let (size, time) = if current.copied {
+        (COPIED_SIZE, COPIED_TIME)
+    } else {
+        (TOAST_SIZE, TOAST_TIME)
+    };
     let width = Some(LogicalUnit(f64::from(size.width)).into());
     let height = Some(LogicalUnit(f64::from(size.height)).into());
     toast.set_size_constraints(WindowSizeConstraints {
@@ -605,7 +618,7 @@ fn present_toast(app: AppHandle, revision: u64) -> Ui<()> {
     state.toast_hover.lock().0 = false;
     drop(current);
     drop(stage);
-    schedule_toast_dismiss(&app);
+    schedule_toast_dismiss(&app, time);
     Ok(())
 }
 
@@ -621,7 +634,7 @@ fn set_toast_hover(app: AppHandle, hovered: bool) -> Ui<()> {
         hover.1 = hover.1.wrapping_add(1);
     } else {
         state.toast_hover.lock().0 = false;
-        schedule_toast_dismiss(&app);
+        schedule_toast_dismiss(&app, TOAST_TIME);
     }
     Ok(())
 }
@@ -752,7 +765,14 @@ fn finish(
         let shot = frame.finish(selection)?;
         state.library.lock().settings(&[("mode", mode)])?;
         if !save {
-            return copy_pixels(&state, &shot.pixels).context("클립보드에 복사하지 못했습니다.");
+            copy_pixels(&state, &shot.pixels).context("클립보드에 복사하지 못했습니다.")?;
+            {
+                let mut toast = state.toast.lock();
+                toast.id = None;
+                toast.copied = true;
+                toast.monitor = Some(monitor);
+            }
+            return refresh_toast(app);
         }
         let id = state
             .library
@@ -768,6 +788,7 @@ fn finish(
             {
                 let mut toast = state.toast.lock();
                 toast.id = Some(id);
+                toast.copied = false;
                 toast.monitor = Some(monitor);
             }
             refresh_toast(app)?;
@@ -1035,6 +1056,7 @@ async fn open_preview(app: AppHandle, ids: Vec<i64>, edit: bool) -> Ui<()> {
     }
     cancel(&app, None)?;
     // It returns when the editor closes, so the edited capture can be dragged out.
+    app.state::<Desktop>().toast.lock().copied = false;
     hide_toast(&app)?;
     let main = window(&app, "main")?;
     let monitor = match main.current_monitor()? {

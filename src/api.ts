@@ -62,10 +62,12 @@ export interface Frame {
   width: number;
   height: number;
 }
-/** The latest capture, shown in the bottom-right window. */
+/** The bottom-right window: the latest capture, or a note after copying without saving. */
 export interface Toast {
   revision: number;
   item: Capture | null;
+  /** Copied without saving, so there is no capture to show. */
+  copied: boolean;
 }
 
 export function displayKeys(value: string, mac: boolean): string[] {

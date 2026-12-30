@@ -1200,6 +1200,30 @@ footer > span {
   overflow: hidden;
 }
 .overlay {
+  --shutter: #d4333a;
+  --on-ink-focus: #9cc3f0;
+  --snap: #2b86ea;
+}
+/* White alone disappears on a white page, so a dark edge runs under it. */
+.outline-edge,
+.outline {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 3.5;
+}
+.outline {
+  stroke: var(--surface);
+  stroke-width: 1.5;
+}
+.overlay-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.overlay {
   user-select: none;
   -webkit-user-select: none;
   color: var(--surface);
@@ -1225,11 +1249,11 @@ footer > span {
 }
 .snapped {
   fill: none;
-  stroke: #4da3ff;
+  stroke: var(--snap);
   stroke-width: 3;
 }
 .snap-point {
-  stroke: #4da3ff;
+  stroke: var(--snap);
   stroke-width: 11;
   stroke-linecap: round;
 }
@@ -1282,8 +1306,130 @@ footer > span {
   padding: 4px;
   box-shadow: 0 4px 14px #14253c33;
 }
+/* Dark like the size label, so it stands apart from the light mode bar and the page below. */
+.pick-bar {
+  display: grid;
+  /* Equal sides keep the shutter in the middle whatever the labels say. */
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 12px;
+  height: 46px;
+  padding: 4px 8px;
+  color: var(--surface);
+  background: var(--ink);
+  border: 1px solid #ffffff2e;
+  border-radius: 23px;
+  box-shadow: 0 8px 24px #0c182966;
+  animation: pick-in 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+}
 .overlay > .pick-bar {
   position: absolute;
+}
+.capture-tools .pick-bar {
+  margin: 10px 0;
+}
+@keyframes shutter-in {
+  from {
+    transform: scale(0.55);
+  }
+}
+@keyframes pick-in {
+  from {
+    opacity: 0.4;
+    transform: translateY(-5px);
+  }
+}
+.pick-side {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 36px;
+  border-radius: 18px;
+  color: inherit;
+}
+.pick-side:hover {
+  background: #ffffff1f;
+}
+.pick-side:active {
+  background: #ffffff33;
+}
+.pick-bar button:focus-visible {
+  outline: 2px solid var(--on-ink-focus);
+  outline-offset: -2px;
+}
+.pick-bar button::after {
+  content: attr(data-tip);
+  position: absolute;
+  top: calc(100% + 14px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 9px;
+  border-radius: 6px;
+  color: var(--surface);
+  background: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: pre;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.1s ease-out;
+}
+.pick-bar.tips-above button::after {
+  top: auto;
+  bottom: calc(100% + 14px);
+}
+.pick-bar .shutter::after {
+  top: calc(100% + 5px);
+}
+.pick-bar.tips-above .shutter::after {
+  top: auto;
+  bottom: calc(100% + 5px);
+}
+.pick-bar button:is(:hover, :focus-visible)::after {
+  opacity: 1;
+}
+/* Taller than the bar on purpose: the main action stands out of it. */
+.shutter {
+  position: relative;
+  display: grid;
+  width: 60px;
+  height: 60px;
+  margin: -11px 0;
+  padding: 4px;
+  background: var(--ink);
+  border: 3px solid var(--surface);
+  border-radius: 50%;
+  box-shadow: 0 5px 14px #0c18294d;
+}
+.shutter span {
+  border-radius: 50%;
+  background: var(--shutter);
+  animation: shutter-in 0.26s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.shutter:hover span {
+  transform: scale(1.06);
+}
+.shutter:active span {
+  transform: scale(0.9);
+}
+.pick-bar .shutter:focus-visible {
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pick-bar {
+    animation: fade-in 0.12s ease-out;
+  }
+  .shutter span {
+    animation: none;
+    transition: none;
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
 }
 .modebar button {
   display: inline-flex;
@@ -1360,6 +1506,24 @@ footer > span {
   background: var(--toolbar);
   border: 1px solid var(--selection-edge);
 }
+.toast-done {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 16px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+.toast-copied {
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+}
 .toast-image {
   flex: 1;
   min-height: 0;
@@ -1397,6 +1561,12 @@ footer > span {
   border: 1px solid var(--line);
   border-radius: 6px;
 }
+.toast-save {
+  transition:
+    color 0.15s ease-out,
+    background-color 0.15s ease-out,
+    border-color 0.15s ease-out;
+}
 .toast-save:hover:not(:disabled) { border-color: var(--selection-edge); }
 .toast-save[aria-pressed='true'] {
   color: var(--accent);
@@ -1412,14 +1582,51 @@ footer > span {
   border-radius: 6px;
 }
 .toast-icon:hover:not(:disabled) { background: var(--surface); }
+/* The shot opens from the middle like the round shutter that took it. */
+.toast-image img {
+  animation: shutter-open 0.38s cubic-bezier(0.4, 0.1, 0.2, 1) backwards;
+}
+:is(.toast-done, .toast-copied) svg path {
+  stroke-dasharray: 24;
+  animation: check-draw 0.22s 0.08s ease-out backwards;
+}
+@keyframes shutter-open {
+  from {
+    clip-path: circle(0%);
+  }
+  to {
+    clip-path: circle(71%);
+  }
+}
+/* Negative, because the icon's path starts at the tip and a check is written toward it. */
+@keyframes check-draw {
+  from {
+    stroke-dashoffset: -24;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .toast-image img,
+  :is(.toast-done, .toast-copied) svg path {
+    animation: fade-in 0.15s ease-out backwards;
+  }
+}
+/* Last, because the `animation` shorthands above reset the play state. */
+.arriving :is(img, svg path) {
+  animation-play-state: paused;
+}
+/* Over the image, never over the buttons, and a drag still starts through it. */
 .toast-error {
   position: absolute;
-  inset: auto 7px 7px;
+  inset: auto 7px 41px;
+  max-height: 102px;
+  overflow: hidden;
+  pointer-events: none;
   padding: 6px 8px;
   font-size: 11px;
   color: var(--surface);
   background: var(--danger-ink);
   border-radius: 6px;
+  animation: fade-in 0.12s ease-out;
 }
 .discard-dialog {
   border: 1px solid var(--line);
