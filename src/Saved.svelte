@@ -5,6 +5,9 @@
 
   let item = $state<Capture | null>(null);
   let copied = $state(false);
+  // Each new result plays its entrance once, held at its first frame until the window is shown.
+  let arrival = $state(0);
+  let arriving = $state(false);
   let url = $state('');
   let busy = $state(false);
   let error = $state('');
@@ -75,19 +78,25 @@
       if (!(next || note) || revision <= newest || !mounted) return;
       newest = revision;
       let loaded = '';
-      if (next) try {
-        const bytes = await invoke<ArrayBuffer>('thumbnail', { id: next.id });
-        loaded = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
-        const image = new Image();
-        image.src = loaded;
-        await image.decode();
-      } catch {
-        URL.revokeObjectURL(loaded);
-        loaded = '';
+      if (next) {
+        try {
+          const bytes = await invoke<ArrayBuffer>('thumbnail', { id: next.id });
+          loaded = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+          const image = new Image();
+          image.src = loaded;
+          await image.decode();
+        } catch {
+          URL.revokeObjectURL(loaded);
+          loaded = '';
+        }
       }
       if (!mounted || newest !== revision) {
         URL.revokeObjectURL(loaded);
         return;
+      }
+      if (note || next?.id !== item?.id) {
+        arrival += 1;
+        arriving = true;
       }
       const old = url;
       url = loaded;
@@ -97,7 +106,11 @@
       hovering = false;
       await tick();
       URL.revokeObjectURL(old);
-      await invoke('present_toast', { revision });
+      try {
+        await invoke('present_toast', { revision });
+      } finally {
+        if (newest === revision) arriving = false;
+      }
     }
 
     const listener = listen<Toast>('toast-changed', (e) => void display(e.payload));
@@ -111,62 +124,65 @@
   });
 </script>
 
-{#if copied}
-  <p class="toast-tray toast-copied" role="status">
-    <Check size={16} aria-hidden="true" />클립보드에 복사했어요
-  </p>
-{:else if item}
-  <div
-    class="toast-tray"
-    role="group"
-    aria-label="방금 찍은 캡처"
-    onpointerenter={() => hover(true)}
-    onpointermove={() => hover(true)}
-    onpointerleave={() => hover(false)}
-  >
-    <p class="toast-done" role="status"><Check size={13} aria-hidden="true" />캡처하고 복사했어요</p>
-    <button
-      class="toast-image"
-      aria-label={item.name + ' 최근 캡처에서 보기'}
-      title="끌어서 첨부 · 클릭해 최근 캡처 열기"
-      onpointerdown={startGesture}
-      onpointermove={moveGesture}
-      onpointerup={endGesture}
-      onpointercancel={endGesture}
-      onlostpointercapture={endGesture}
-      onclick={openHistory}
+{#key arrival}
+  {#if copied}
+    <p class="toast-tray toast-copied" class:arriving role="status">
+      <Check size={16} aria-hidden="true" />클립보드에 복사했어요
+    </p>
+  {:else if item}
+    <div
+      class="toast-tray"
+      class:arriving
+      role="group"
+      aria-label="방금 찍은 캡처"
+      onpointerenter={() => hover(true)}
+      onpointermove={() => hover(true)}
+      onpointerleave={() => hover(false)}
     >
-      {#if url}
-        <img src={url} alt="" draggable="false" />
-      {:else}
-        <ImageIcon size={22} aria-hidden="true" />
-      {/if}
-    </button>
-    <div class="toast-actions">
+      <p class="toast-done" role="status"><Check size={13} aria-hidden="true" />캡처하고 복사했어요</p>
       <button
-        class="toast-save"
-        aria-pressed={saved}
-        disabled={busy}
-        title={saved
-          ? '저장했어요. 다시 누르면 임시로 돌아가요'
-          : '저장하면 자동으로 지워지지 않아요'}
-        onclick={save}>{saved ? '저장됨' : '저장'}</button
+        class="toast-image"
+        aria-label={item.name + ' 최근 캡처에서 보기'}
+        title="끌어서 첨부 · 클릭해 최근 캡처 열기"
+        onpointerdown={startGesture}
+        onpointermove={moveGesture}
+        onpointerup={endGesture}
+        onpointercancel={endGesture}
+        onlostpointercapture={endGesture}
+        onclick={openHistory}
       >
-      <button
-        class="toast-icon"
-        title="편집"
-        aria-label={item.name + ' 편집'}
-        disabled={busy}
-        onclick={edit}><PenLine size={14} /></button
-      >
-      <button
-        class="toast-icon danger-action"
-        title="휴지통으로 삭제"
-        aria-label={item.name + ' 삭제'}
-        disabled={busy}
-        onclick={remove}><Trash2 size={14} /></button
-      >
+        {#if url}
+          <img src={url} alt="" draggable="false" />
+        {:else}
+          <ImageIcon size={22} aria-hidden="true" />
+        {/if}
+      </button>
+      <div class="toast-actions">
+        <button
+          class="toast-save"
+          aria-pressed={saved}
+          disabled={busy}
+          title={saved
+            ? '저장했어요. 다시 누르면 임시로 돌아가요'
+            : '저장하면 자동으로 지워지지 않아요'}
+          onclick={save}>{saved ? '저장됨' : '저장'}</button
+        >
+        <button
+          class="toast-icon"
+          title="편집"
+          aria-label={item.name + ' 편집'}
+          disabled={busy}
+          onclick={edit}><PenLine size={14} /></button
+        >
+        <button
+          class="toast-icon danger-action"
+          title="휴지통으로 삭제"
+          aria-label={item.name + ' 삭제'}
+          disabled={busy}
+          onclick={remove}><Trash2 size={14} /></button
+        >
+      </div>
+      {#if error}<p class="toast-error" role="alert">{error}</p>{/if}
     </div>
-    {#if error}<p class="toast-error" role="alert">{error}</p>{/if}
-  </div>
-{/if}
+  {/if}
+{/key}

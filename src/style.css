@@ -1328,6 +1328,11 @@ footer > span {
 .capture-tools .pick-bar {
   margin: 10px 0;
 }
+@keyframes shutter-in {
+  from {
+    transform: scale(0.55);
+  }
+}
 @keyframes pick-in {
   from {
     opacity: 0.4;
@@ -1368,6 +1373,7 @@ footer > span {
   white-space: pre;
   pointer-events: none;
   opacity: 0;
+  transition: opacity 0.1s ease-out;
 }
 .pick-bar.tips-above button::after {
   top: auto;
@@ -1399,6 +1405,7 @@ footer > span {
 .shutter span {
   border-radius: 50%;
   background: var(--shutter);
+  animation: shutter-in 0.26s cubic-bezier(0.16, 1, 0.3, 1);
   transition: transform 0.14s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .shutter:hover span {
@@ -1412,10 +1419,16 @@ footer > span {
 }
 @media (prefers-reduced-motion: reduce) {
   .pick-bar {
-    animation: none;
+    animation: fade-in 0.12s ease-out;
   }
   .shutter span {
+    animation: none;
     transition: none;
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
   }
 }
 .modebar button {
@@ -1548,6 +1561,12 @@ footer > span {
   border: 1px solid var(--line);
   border-radius: 6px;
 }
+.toast-save {
+  transition:
+    color 0.15s ease-out,
+    background-color 0.15s ease-out,
+    border-color 0.15s ease-out;
+}
 .toast-save:hover:not(:disabled) { border-color: var(--selection-edge); }
 .toast-save[aria-pressed='true'] {
   color: var(--accent);
@@ -1563,6 +1582,38 @@ footer > span {
   border-radius: 6px;
 }
 .toast-icon:hover:not(:disabled) { background: var(--surface); }
+/* The shot opens from the middle like the round shutter that took it. */
+.toast-image img {
+  animation: shutter-open 0.38s cubic-bezier(0.4, 0.1, 0.2, 1) backwards;
+}
+:is(.toast-done, .toast-copied) svg path {
+  stroke-dasharray: 24;
+  animation: check-draw 0.22s 0.08s ease-out backwards;
+}
+@keyframes shutter-open {
+  from {
+    clip-path: circle(0%);
+  }
+  to {
+    clip-path: circle(71%);
+  }
+}
+/* Negative, because the icon's path starts at the tip and a check is written toward it. */
+@keyframes check-draw {
+  from {
+    stroke-dashoffset: -24;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .toast-image img,
+  :is(.toast-done, .toast-copied) svg path {
+    animation: fade-in 0.15s ease-out backwards;
+  }
+}
+/* Last, because the `animation` shorthands above reset the play state. */
+.arriving :is(img, svg path) {
+  animation-play-state: paused;
+}
 /* Over the image, never over the buttons, and a drag still starts through it. */
 .toast-error {
   position: absolute;
@@ -1575,6 +1626,7 @@ footer > span {
   color: var(--surface);
   background: var(--danger-ink);
   border-radius: 6px;
+  animation: fade-in 0.12s ease-out;
 }
 .discard-dialog {
   border: 1px solid var(--line);
