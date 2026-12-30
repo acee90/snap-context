@@ -1347,22 +1347,15 @@ footer > span {
   color: var(--line);
   font-size: 10px;
 }
-/* Tile, gap and handle sizes match TOAST_* in main.rs, which sizes the window. */
 .toast-tray {
   position: relative;
   display: flex;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
   height: 100%;
   padding: 7px;
   background: var(--toolbar);
   border: 1px solid var(--selection-edge);
-}
-.toast-tile {
-  flex: 0 1 172px;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
 }
 .toast-image {
   flex: 1;
@@ -1377,8 +1370,7 @@ footer > span {
   border-radius: 6px;
   cursor: grab;
 }
-.toast-image:active,
-.toast-all:active { cursor: grabbing; }
+.toast-image:active { cursor: grabbing; }
 .toast-image:hover { border-color: var(--selection-edge); }
 .toast-image img {
   display: block;
@@ -1417,23 +1409,6 @@ footer > span {
   border-radius: 6px;
 }
 .toast-icon:hover:not(:disabled) { background: var(--surface); }
-.toast-all {
-  flex: none;
-  width: 84px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.4;
-  color: var(--surface);
-  background: var(--accent);
-  border-radius: 6px;
-  cursor: grab;
-}
-.toast-all:hover { background: var(--accent-hover); }
 .toast-error {
   position: absolute;
   inset: auto 7px 7px;

@@ -1,4 +1,4 @@
-use crate::{drop_toasts, refresh_toasts, Desktop};
+use crate::{dismiss_toast, refresh_toast, Desktop};
 use anyhow::{ensure, Result};
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager, WebviewWindow};
@@ -6,8 +6,8 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 pub struct ActiveDrag {
     #[cfg(target_os = "linux")]
     files: Vec<PathBuf>,
-    /// The captures being dragged out of the bottom-right window; empty for other windows.
-    pub toast_ids: Vec<i64>,
+    /// Whether the capture is dragged out of the bottom-right window.
+    pub from_toast: bool,
 }
 
 pub fn start(source: &WebviewWindow, ids: &[i64]) -> Result<()> {
@@ -18,14 +18,13 @@ pub fn start(source: &WebviewWindow, ids: &[i64]) -> Result<()> {
     if active.is_some() {
         return Ok(());
     }
-    let toast_ids = if source.label() == "toast" {
-        let shown = state.toasts.lock().ids.clone();
-        ensure!(ids.iter().all(|id| shown.contains(id)), "캡처 미리보기가 닫혔어요.");
-        ids.to_vec()
+    let from_toast = source.label() == "toast";
+    if from_toast {
+        let shown = state.toast.lock().id;
+        ensure!(shown.is_some_and(|id| ids == [id]), "캡처 미리보기가 닫혔어요.");
     } else {
         ensure!(source.label() == "main", "캡처 파일을 끌 수 없는 창입니다.");
-        Vec::new()
-    };
+    }
     let (files, icon) = {
         let lib = state.library.lock();
         (
@@ -38,7 +37,7 @@ pub fn start(source: &WebviewWindow, ids: &[i64]) -> Result<()> {
     *active = Some(ActiveDrag {
         #[cfg(target_os = "linux")]
         files: files.clone(),
-        toast_ids,
+        from_toast,
     });
     drop(active);
     let result = native_drag(source, files, icon);
@@ -50,11 +49,11 @@ pub fn start(source: &WebviewWindow, ids: &[i64]) -> Result<()> {
 
 fn finish(app: &AppHandle, dropped: bool) {
     let active = app.state::<Desktop>().dragging.lock().take();
-    let Some(ids) = active.map(|drag| drag.toast_ids).filter(|ids| !ids.is_empty()) else {
+    if !active.is_some_and(|drag| drag.from_toast) {
         return;
-    };
+    }
     // A drag that missed its target can be tried again.
-    let _ = if dropped { drop_toasts(app, &ids).map(|_| ()) } else { refresh_toasts(app) };
+    let _ = if dropped { dismiss_toast(app) } else { refresh_toast(app) };
 }
 
 #[cfg(not(target_os = "linux"))]
