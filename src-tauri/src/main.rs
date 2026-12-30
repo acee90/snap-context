@@ -1283,10 +1283,11 @@ fn set_shortcuts(app: AppHandle, keys: Keys, app_keys: Option<String>) -> Ui<()>
             return Err(anyhow!("단축키 설정이 너무 큽니다.").into());
         }
     }
-    shortcuts::configure(&app, keys.clone())?;
+    shortcuts::configure(&app, keys)?;
+    let (history_key, capture_key) = app.state::<Desktop>().bindings.lock().tray_shortcuts();
     let items = app.state::<TrayActions>();
-    items.history.set_accelerator(Some(keys.history))?;
-    items.capture.set_accelerator(Some(keys.capture))?;
+    items.history.set_accelerator(history_key)?;
+    items.capture.set_accelerator(capture_key)?;
     if let Some(value) = app_keys {
         app.state::<Desktop>()
             .library

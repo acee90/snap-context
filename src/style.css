@@ -816,8 +816,15 @@ footer > span {
   gap: 6px;
   margin-top: 19px;
 }
-.settings-end .spacer {
-  flex: 1;
+.saved-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  animation: fade-in 0.12s ease-out;
 }
 .settings-group {
   margin: 26px 0 0;

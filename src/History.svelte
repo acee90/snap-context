@@ -890,10 +890,7 @@
     <Settings
       initial={prefs}
       close={() => (settings = false)}
-      saved={() => {
-        settings = false;
-        void run(loadPrefs, '단축키를 저장했어요.');
-      }}
+      saved={() => void run(loadPrefs)}
     />
   {:else}
     {#if prefs.warning}
