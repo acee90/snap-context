@@ -1200,6 +1200,31 @@ footer > span {
   overflow: hidden;
 }
 .overlay {
+  --shutter: #d4333a;
+  --on-ink-muted: #b4c1d1;
+  --on-ink-focus: #9cc3f0;
+  --snap: #2b86ea;
+}
+/* White alone disappears on a white page, so a dark edge runs under it. */
+.outline-edge,
+.outline {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 3.5;
+}
+.outline {
+  stroke: var(--surface);
+  stroke-width: 1.5;
+}
+.overlay-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.overlay {
   user-select: none;
   -webkit-user-select: none;
   color: var(--surface);
@@ -1225,11 +1250,11 @@ footer > span {
 }
 .snapped {
   fill: none;
-  stroke: #4da3ff;
+  stroke: var(--snap);
   stroke-width: 3;
 }
 .snap-point {
-  stroke: #4da3ff;
+  stroke: var(--snap);
   stroke-width: 11;
   stroke-linecap: round;
 }
@@ -1330,11 +1355,11 @@ footer > span {
   background: #ffffff33;
 }
 .pick-bar button:focus-visible {
-  outline: 2px solid #9cc3f0;
+  outline: 2px solid var(--on-ink-focus);
   outline-offset: -2px;
 }
 .pick-side small {
-  color: #b4c1d1;
+  color: var(--on-ink-muted);
   font-size: 11px;
   font-weight: 500;
 }
@@ -1357,14 +1382,14 @@ footer > span {
   justify-content: center;
   border-radius: 50%;
   color: var(--surface);
-  background: #d4333a;
+  background: var(--shutter);
   font-size: 13px;
   font-weight: 700;
   line-height: 1.25;
   transition: transform 0.14s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .shutter small {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
 }
 .shutter:hover span {
@@ -1511,9 +1536,13 @@ footer > span {
   border-radius: 6px;
 }
 .toast-icon:hover:not(:disabled) { background: var(--surface); }
+/* Over the image, never over the buttons, and a drag still starts through it. */
 .toast-error {
   position: absolute;
-  inset: auto 7px 7px;
+  inset: auto 7px 41px;
+  max-height: 102px;
+  overflow: hidden;
+  pointer-events: none;
   padding: 6px 8px;
   font-size: 11px;
   color: var(--surface);

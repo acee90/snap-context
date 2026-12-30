@@ -42,7 +42,7 @@
       {
         "label": "toast",
         "url": "index.html?view=toast",
-        "title": "캡처 저장됨",
+        "title": "방금 찍은 캡처",
         "acceptFirstMouse": true,
         "width": 182,
         "height": 118,

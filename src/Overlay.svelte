@@ -87,6 +87,25 @@
             : Math.min(bottom, innerHeight) - barHeight - gap,
     };
   });
+  let labelWidth = $state(0),
+    labelHeight = $state(0);
+  // Above the area so it hides nothing, else beside it; inside only when neither is free.
+  const label = $derived.by(() => {
+    if (!rect || !(start || (picked && mode === 'region'))) return null;
+    const top = rect.y * innerHeight;
+    const left = Math.max(4, Math.min(rect.x * innerWidth, innerWidth - labelWidth - 4));
+    const above = top - labelHeight - 6;
+    const underBar = bar && bar.top < top && bar.left < left + labelWidth + 8;
+    if (above >= 4 && !underBar) return { left, top: above };
+    const beside = rect.x * innerWidth - labelWidth - 6;
+    if (beside >= 4) return { left: beside, top: Math.min(top, innerHeight - labelHeight - 4) };
+    return { left: left + 6, top: top + 6 };
+  });
+  const announcement = $derived(
+    picked
+      ? `${mode === 'window' ? '창을' : '영역을'} 골랐어요. Enter로 캡처, ${frame?.mac ? 'Command C' : 'Ctrl C'}로 복사, Esc로 취소.`
+      : hint,
+  );
   const message = $derived(
     hint ||
       (mode === 'region'
@@ -376,16 +395,15 @@
             </mask></defs
           >
           <rect class="selection-shade" width="1000" height="1000" mask="url(#cut)" />
-          {#if rect}<rect
-              x={rect.x * 1000}
-              y={rect.y * 1000}
-              width={rect.w * 1000}
-              height={rect.h * 1000}
-              fill="none"
-              stroke="white"
-              stroke-width="1.5"
-              vector-effect="non-scaling-stroke"
-            />
+          {#if rect}
+            {#each ['outline-edge', 'outline'] as line}<rect
+                class={line}
+                x={rect.x * 1000}
+                y={rect.y * 1000}
+                width={rect.w * 1000}
+                height={rect.h * 1000}
+                vector-effect="non-scaling-stroke"
+              />{/each}
             {#each [start, end] as c}
               {#if c?.onX}<path
                   class="snapped"
@@ -412,19 +430,20 @@
                 vector-effect="non-scaling-stroke"
               />{/if}
             <path class="snap-point" d="M{x} {y}h0" vector-effect="non-scaling-stroke" />
-          {:else if path.length > 1}<polyline
-              points={path.map((p) => p.x * 1000 + ',' + p.y * 1000).join(' ')}
-              fill="none"
-              stroke="white"
-              stroke-width="1.5"
-              vector-effect="non-scaling-stroke"
-            />{/if}
+          {:else if path.length > 1}
+            {#each ['outline-edge', 'outline'] as line}<polyline
+                class={line}
+                points={path.map((p) => p.x * 1000 + ',' + p.y * 1000).join(' ')}
+                vector-effect="non-scaling-stroke"
+              />{/each}{/if}
         </svg>
       {/if}
-      {#if rect && (start || (picked && mode === 'region'))}<span
+      {#if rect && label}<span
           class="dimensions"
-          style:left={Math.min(rect.x + 0.005, 0.83) * 100 + '%'}
-          style:top={Math.min(rect.y + 0.006, 0.94) * 100 + '%'}
+          bind:offsetWidth={labelWidth}
+          bind:offsetHeight={labelHeight}
+          style:left={label.left + 'px'}
+          style:top={label.top + 'px'}
         >
           {Math.round(rect.w * frame.width)} × {Math.round(rect.h * frame.height)}
         </span>{/if}
@@ -435,6 +454,7 @@
           >오른쪽 클릭으로 취소</span
         >{/if}
     </div>
+    <p class="overlay-announcement" role="status">{announcement}</p>
     {#if bar && !busy}
       <div
         class="pick-bar"
