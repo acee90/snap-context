@@ -1282,8 +1282,91 @@ footer > span {
   padding: 4px;
   box-shadow: 0 4px 14px #14253c33;
 }
+/* Dark like the size label, so it stands apart from the light mode bar and the page below. */
+.pick-bar {
+  --shutter: #e5484d;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px;
+  color: var(--surface);
+  background: var(--ink);
+  border: 1px solid #ffffff2e;
+  border-radius: 25px;
+  box-shadow: 0 8px 24px #0c182966;
+  animation: pick-in 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+}
 .overlay > .pick-bar {
   position: absolute;
+}
+@keyframes pick-in {
+  from {
+    opacity: 0.4;
+    transform: translateY(-5px);
+  }
+}
+.pick-bar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 38px;
+  padding: 0 13px;
+  border-radius: 19px;
+  color: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.pick-bar button:hover {
+  background: #ffffff1f;
+}
+.pick-bar button:active {
+  background: #ffffff33;
+}
+.pick-bar button:focus-visible {
+  outline: 2px solid #9cc3f0;
+  outline-offset: -2px;
+}
+.pick-bar small {
+  color: #b4c1d1;
+  font-size: 11px;
+  font-weight: 500;
+}
+.pick-bar .pick-cancel {
+  width: 38px;
+  padding: 0;
+  justify-content: center;
+}
+.pick-bar .pick-shoot {
+  padding: 0 14px 0 6px;
+}
+.shutter {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  padding: 3px;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+}
+.shutter::before {
+  content: '';
+  border-radius: 50%;
+  background: var(--shutter);
+  transition: transform 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.pick-shoot:hover .shutter::before {
+  transform: scale(1.1);
+}
+.pick-shoot:active .shutter::before {
+  transform: scale(0.82);
+}
+@media (prefers-reduced-motion: reduce) {
+  .pick-bar {
+    animation: none;
+  }
+  .shutter::before {
+    transition: none;
+  }
 }
 .modebar button {
   display: inline-flex;

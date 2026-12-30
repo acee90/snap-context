@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { getCurrentWindow } from '@tauri-apps/api/window';
-  import { Scan, AppWindow, Monitor, Lasso, X } from '@lucide/svelte';
+  import { Scan, AppWindow, Monitor, Lasso, X, Copy } from '@lucide/svelte';
   import { invoke, listen, type Mode, type Frame, type Point, type Rect } from './api';
   import { keyLabel, matches } from './keymap.svelte';
   import { loose, snap, type Snapped } from './snap';
@@ -321,13 +321,15 @@
   }}
 />
 {#snippet actions(mac: boolean)}
-  <button title="아무것도 남기지 않고 닫기" onclick={cancel}>취소 <kbd>Esc</kbd></button>
-  <button title="저장하지 않고 클립보드에만 복사" onclick={() => finish(false)}
-    >복사 <kbd>{mac ? '⌘C' : 'Ctrl+C'}</kbd></button
+  <button class="pick-cancel" aria-label="취소" title="취소 (Esc)" onclick={cancel}
+    ><X size={17} aria-hidden="true" /></button
   >
-  <button class="current" title="저장하고 오른쪽 아래에 미리보기 표시" onclick={() => finish(true)}
-    >캡처 <kbd>Enter</kbd></button
-  >
+  <button class="pick-copy" title="저장하지 않고 클립보드에만 복사" onclick={() => finish(false)}>
+    <Copy size={16} aria-hidden="true" />복사<small>{mac ? '⌘C' : 'Ctrl+C'}</small>
+  </button>
+  <button class="pick-shoot" title="저장하고 오른쪽 아래에 미리보기 표시" onclick={() => finish(true)}>
+    <span class="shutter" aria-hidden="true"></span>캡처<small>Enter</small>
+  </button>
 {/snippet}
 {#if frame}
   <div class="overlay" class:mac={frame.mac}>
@@ -433,7 +435,7 @@
     </div>
     {#if bar && !busy}
       <div
-        class="modebar pick-bar"
+        class="pick-bar"
         role="group"
         aria-label="선택한 영역"
         bind:offsetWidth={barWidth}
@@ -467,7 +469,7 @@
           >
         </div>
         {#if mode === 'screen'}
-          <div class="modebar pick-bar" role="group" aria-label="전체 화면">
+          <div class="pick-bar" role="group" aria-label="전체 화면">
             {@render actions(frame.mac)}
           </div>
         {/if}
