@@ -218,6 +218,12 @@ fn encode_preview(pixels: &RgbaImage) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[cfg(target_os = "linux")]
+pub fn is_wayland() -> bool {
+    std::env::var("XDG_SESSION_TYPE").is_ok_and(|kind| kind == "wayland")
+        || std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
 impl Frame {
     pub fn grab_all(monitors: Vec<tauri::Monitor>) -> Result<Vec<Self>> {
         #[cfg(target_os = "macos")]
@@ -267,7 +273,17 @@ impl Frame {
         #[cfg(not(target_os = "macos"))]
         let pixels = source
             .capture_image()
-            .context("화면을 읽을 수 없습니다. 화면 캡처 권한을 확인하세요.")?;
+            .map_err(|error| {
+                #[cfg(target_os = "linux")]
+                if is_wayland() {
+                    eprintln!("Wayland capture failed: {error}");
+                    return anyhow::anyhow!(
+                        "화면을 읽을 수 없어요. Linux는 지원하지 않아요."
+                    );
+                }
+                anyhow::Error::new(error)
+                    .context("화면을 읽을 수 없습니다. 화면 캡처 권한을 확인하세요.")
+            })?;
         #[cfg(target_os = "macos")]
         let (width, height) = image::ImageReader::with_format(
             std::io::Cursor::new(&preview), image::ImageFormat::Png,

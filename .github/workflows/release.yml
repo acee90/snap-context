@@ -70,11 +70,6 @@ jobs:
             target: x86_64-pc-windows-msvc
             bundle: nsis
             asset: Captr-windows-x64-setup.exe
-          - platform: Linux x64
-            runner: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            bundle: appimage
-            asset: Captr-linux-x64.AppImage
     env:
       RUST_TARGET: ${{ matrix.target }}
       BUNDLE: ${{ matrix.bundle }}
@@ -89,15 +84,6 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-
-      - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-            libclang-dev libxcb1-dev libxrandr-dev libdbus-1-dev libwayland-dev \
-            libegl-dev libgbm-dev libpipewire-0.3-dev libspa-0.2-dev libfuse2t64 patchelf
 
       - name: Install Rust
         shell: bash
@@ -158,13 +144,13 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Upload installers and publish
+      - name: Upload installer and publish
         working-directory: release-assets
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.release-please.outputs.tag }}
         run: |
-          assets=(Captr-linux-x64.AppImage Captr-windows-x64-setup.exe)
+          assets=(Captr-windows-x64-setup.exe)
           for asset in "${assets[@]}"; do
             test -s "$asset"
           done
@@ -177,7 +163,7 @@ jobs:
           actual=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | map(.name) | map(select(. != "Captr-macos-arm64.dmg")) | sort | .[]')
           expected=$(printf '%s\n' "${assets[@]}")
           if [[ "$actual" != "$expected" ]]; then
-            echo "The draft release does not have the expected two installers." >&2
+            echo "The draft release does not have the expected Windows installer." >&2
             exit 1
           fi
           gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false

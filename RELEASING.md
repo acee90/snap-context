@@ -34,7 +34,7 @@ a Windows installer without releasing. It is kept as a workflow artifact for 14 
 
 ## macOS
 
-Releases contain Windows and Linux only. macOS is built only by hand, with the **Build macOS**
+Releases contain Windows only. macOS is built only by hand, with the **Build macOS**
 workflow (`.github/workflows/macos-build.yml`):
 
 - `release_tag` set (e.g. `v0.3.2`): builds that tag and adds `Captr-macos-arm64.dmg` to the release.

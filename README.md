@@ -10,7 +10,6 @@
 <p align="center">
   <a href="#windows">Windows 설치</a> ·
   <a href="#macos">macOS 설치</a> ·
-  <a href="#linux">Linux 설치</a> ·
   <a href="#첫-캡처-해보기">첫 캡처 해보기</a>
 </p>
 
@@ -41,30 +40,9 @@ Mac이 Apple Silicon 모델인지 모르겠다면 ** → 이 Mac에 관하여
 
 Mac 앱에는 임시 서명이 적용되어 있습니다. 위 링크로 받은 앱이 첫 실행 때 차단되면, 앱 열기를 시도한 뒤 **시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기**를 선택할 수 있습니다. macOS 12에서는 **시스템 환경설정 → 보안 및 개인 정보 보호 → 일반**에서 열기 옵션을 찾으세요. [Apple의 앱 열기 안내](https://support.apple.com/ko-kr/102445)
 
-### Linux
-
-Ubuntu 24.04에서 빌드한 Linux 64비트(x86_64) 버전입니다. 앱 메뉴에서 **터미널**을 검색해 열고, 아래 명령을 복사해 붙여넣은 뒤 `Enter`를 누르세요. Ubuntu 터미널에서는 `Ctrl + Shift + V`로 붙여넣을 수 있습니다.
-
-```sh
-bash -c '
-set -e
-url=https://raw.githubusercontent.com/acee90/snap-context/main/scripts/install-linux.sh
-if command -v curl >/dev/null 2>&1; then
-  installer=$(curl -fsSL "$url")
-else
-  installer=$(wget -qO- "$url")
-fi
-bash -c "$installer"
-'
-```
-
-설치가 끝나면 **앱 메뉴**에서 `Captr`를 검색해 엽니다. 관리자 권한 없이 현재 계정에 설치됩니다. 업데이트할 때는 앱을 종료하고 같은 명령을 다시 실행하세요. [설치 스크립트 보기](scripts/install-linux.sh) · [AppImage 다운로드](https://github.com/acee90/snap-context/releases/latest)
-
-단축키가 반응하지 않으면 앱 창의 **새 캡처** 버튼을 사용해 보세요. Linux의 전역 단축키는 X11 세션에서 사용할 수 있습니다.
-
 ## 첫 캡처 해보기
 
-1. Captr를 열고 **새 캡처**를 누릅니다. 키보드에서 시작하려면 Windows·Linux는 `Ctrl + Shift + 7`, Mac은 `⌘ + Shift + 7`을 누르세요.
+1. Captr를 열고 **새 캡처**를 누릅니다. 키보드에서 시작하려면 Windows는 `Ctrl + Shift + 7`, Mac은 `⌘ + Shift + 7`을 누르세요.
 2. 화면에서 찍고 싶은 부분을 마우스로 드래그합니다. 잘못 잡았으면 다시 드래그하거나 마우스 오른쪽 버튼을 눌러 취소하세요. 창 하나나 화면 전체를 찍으려면 도구 막대에서 모드를 바꿀 수 있습니다. Mac에서는 전체 화면은 `1`, 창은 `2`, 영역은 `3`으로 선택합니다. `Esc`를 누르면 취소됩니다.
    - 마우스를 창 테두리나 화면 끝에 가까이 대면 시작할 위치가 파란 점으로 표시되고, 거기서 드래그를 시작하면 테두리에 딱 붙습니다. 끝나는 쪽도 가까워지면 붙습니다. `Alt`(Mac은 `⌥`)를 누르고 있으면 붙지 않습니다.
 3. 영역 옆에 나타나는 버튼이나 키로 마무리합니다. 빨간 버튼이 캡처, 오른쪽이 복사, 왼쪽이 취소입니다.
@@ -79,7 +57,7 @@ bash -c "$installer"
 
 시스템 트레이 메뉴에서 **Captr 열기**를 누르면 최근 캡처가 열립니다. **새 캡처**로 바로 캡처하거나 **종료**로 앱을 종료할 수 있습니다. 메뉴 오른쪽에는 현재 등록된 단축키가 표시되며, 설정에서 변경하면 바로 반영됩니다.
 
-**최근 캡처**는 Windows·Linux에서 `Ctrl + Shift + 8`, Mac에서 `⌘ + Shift + 8`로 엽니다. 상단에서 파일명, 앱, 날짜, 본문 텍스트를 검색할 수 있습니다. 파일명, 앱, 본문은 `ㅌㅅ ㄱㅈ`처럼 초성으로도 찾을 수 있습니다. `어제 본 토스 결제 화면`처럼 문장으로 입력해도 되며, 모두 맞는 캡처가 없으면 가장 많이 맞는 캡처를 보여 줍니다. 격자 아이콘으로 썸네일 크기와 표시할 정보를 함께 바꿀 수 있습니다.
+**최근 캡처**는 Windows에서 `Ctrl + Shift + 8`, Mac에서 `⌘ + Shift + 8`로 엽니다. 상단에서 파일명, 앱, 날짜, 본문 텍스트를 검색할 수 있습니다. 파일명, 앱, 본문은 `ㅌㅅ ㄱㅈ`처럼 초성으로도 찾을 수 있습니다. `어제 본 토스 결제 화면`처럼 문장으로 입력해도 되며, 모두 맞는 캡처가 없으면 가장 많이 맞는 캡처를 보여 줍니다. 격자 아이콘으로 썸네일 크기와 표시할 정보를 함께 바꿀 수 있습니다.
 
 - **작게**는 이미지와 이름만 표시합니다.
 - **보통**은 촬영 시각과 저장 상태 또는 자동 삭제까지 남은 시간을 함께 표시합니다.
@@ -93,7 +71,7 @@ bash -c "$installer"
   <img src="docs/history.png" width="360" alt="Captr 최근 캡처에서 이미지 두 장을 선택한 화면">
 </p>
 
-새 캡처는 Mac에서 **데스크탑**, Windows·Linux에서 **그림 → Screenshots** 폴더에 PNG로 저장됩니다. 저장하지 않은 캡처는 찍은 지 하루가 지나면 **그림 → Captr → Archive** 폴더로 옮겨집니다. 기존 **그림 → SnapContext** 폴더가 있으면 이전 파일과 Archive 폴더를 그대로 사용합니다.
+새 캡처는 Mac에서 **데스크탑**, Windows에서 **그림 → Screenshots** 폴더에 PNG로 저장됩니다. 저장하지 않은 캡처는 찍은 지 하루가 지나면 **그림 → Captr → Archive** 폴더로 옮겨집니다. 기존 **그림 → SnapContext** 폴더가 있으면 이전 파일과 Archive 폴더를 그대로 사용합니다.
 
 찍은 캡처는 먼저 임시로 저장됩니다. 검색창 아래에서 세 가지로 나눠 볼 수 있습니다.
 
@@ -153,7 +131,7 @@ AI가 단 태그가 틀리거나 부적절하면 설정의 **태그 문제 신�
 
 Node.js 22.12 이상, 최신 안정 버전 Rust와 운영체제별 개발 도구가 필요합니다. [Tauri 개발 환경 준비](https://v2.tauri.app/start/prerequisites/)
 
-Ubuntu에서는 Tauri 기본 의존성과 화면 캡처용 개발 패키지를 설치합니다.
+Linux는 지원하지 않으며 설치 파일도 배포하지 않습니다. Ubuntu에서 코드를 빌드하고 테스트할 때만 Tauri 기본 의존성과 화면 캡처용 개발 패키지를 설치합니다.
 
 ```sh
 sudo apt-get install libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
@@ -169,7 +147,7 @@ npm run build
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
 
-`main`에 반영된 Conventional Commits를 바탕으로 release-please가 버전과 변경 기록을 갱신하는 PR을 엽니다. 이 PR을 병합하면 GitHub Actions가 태그에서 Windows와 Linux 설치 파일을 빌드하고, 두 파일이 모두 준비되면 릴리스를 공개합니다. macOS는 [Build macOS 워크플로](https://github.com/acee90/snap-context/actions/workflows/macos-build.yml)를 수동으로 실행할 때만 빌드하며, `release_tag`를 지정하면 그 릴리스에 설치 파일을 추가합니다. 실패한 초안은 [릴리스 워크플로](https://github.com/acee90/snap-context/actions/workflows/release.yml)에 `release_tag`를 지정해 다시 빌드할 수 있습니다.
+`main`에 반영된 Conventional Commits를 바탕으로 release-please가 버전과 변경 기록을 갱신하는 PR을 엽니다. 이 PR을 병합하면 GitHub Actions가 태그에서 Windows 설치 파일을 빌드하고, 파일이 준비되면 릴리스를 공개합니다. macOS는 [Build macOS 워크플로](https://github.com/acee90/snap-context/actions/workflows/macos-build.yml)를 수동으로 실행할 때만 빌드하며, `release_tag`를 지정하면 그 릴리스에 설치 파일을 추가합니다. 실패한 초안은 [릴리스 워크플로](https://github.com/acee90/snap-context/actions/workflows/release.yml)에 `release_tag`를 지정해 다시 빌드할 수 있습니다.
 
 ### Microsoft Store 제출용 MSIX
 
