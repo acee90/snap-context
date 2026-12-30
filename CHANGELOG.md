@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.4.0](https://github.com/acee90/snap-context/compare/v0.3.2...v0.4.0) (2026-12-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* Linux 설치 파일을 더 이상 배포하지 않습니다.
+
+### Features
+
+* Linux 지원 중단 ([5db5813](https://github.com/acee90/snap-context/commit/5db58137bc811893227c6839b6192c3970827504))
+* 더블클릭하면 편집 화면을 열고 기본 앱은 우클릭 메뉴로 이동 ([95dae9f](https://github.com/acee90/snap-context/commit/95dae9f30504fa3c0e524d26918b4eeaa45aaa19))
+* 드래그를 시작하기 전에 자석이 붙을 위치 표시 ([#35](https://github.com/acee90/snap-context/issues/35)) ([026eedd](https://github.com/acee90/snap-context/commit/026eeddcc50524eb86e1768ba979c446f377871e)), closes [#20](https://github.com/acee90/snap-context/issues/20)
+* 보관 기능 설명과 보관한 캡처만 보는 필터 추가 ([9c9ea57](https://github.com/acee90/snap-context/commit/9c9ea5771853ccfd825043bb9da58f24551e46b1))
+* 복사와 캡처 나누기, 임시 캡처와 아카이브 ([5a0ffe4](https://github.com/acee90/snap-context/commit/5a0ffe4213f1102eeee5d2f5baf93af666829f66))
+* 빨간 셔터 확정 막대와 복사 완료 알림 ([43808c8](https://github.com/acee90/snap-context/commit/43808c87b6a75c58cb714a55bfc8b7b164584436))
+* 설정을 바꾸면 바로 저장 ([a167d28](https://github.com/acee90/snap-context/commit/a167d28fb3308428cc7094f68e5500e20e86580e))
+* 영역 확정 막대를 빨간 셔터가 있는 어두운 막대로 변경 ([80accfe](https://github.com/acee90/snap-context/commit/80accfe452de2f6ae13c9761f3174f6837453a0a))
+* 영역을 고른 뒤 복사하거나 캡처하기 ([7616f84](https://github.com/acee90/snap-context/commit/7616f84979b6ea6f3119734e6ce019727f0ffd24)), closes [#33](https://github.com/acee90/snap-context/issues/33)
+* 영역을 드래그할 때 창 테두리와 화면 끝에 붙는 자석 추가 ([d7a93b2](https://github.com/acee90/snap-context/commit/d7a93b22d3fe8f209a84b0cad79073b61a9655f4)), closes [#20](https://github.com/acee90/snap-context/issues/20)
+* 임시 캡처와 아카이브, 여러 장 끌어 넣기 ([6dcdc7e](https://github.com/acee90/snap-context/commit/6dcdc7eba5031cdc5ba43f6a6b3c3a74846aec08)), closes [#33](https://github.com/acee90/snap-context/issues/33)
+* 캡처 셔터를 확정 막대 가운데에 크게 배치 ([cead646](https://github.com/acee90/snap-context/commit/cead6467ef7c7fbab021b6212f449eb4f6188f3f))
+* 캡처 완료 화면에 셔터처럼 열리는 움직임 추가 ([62daf4c](https://github.com/acee90/snap-context/commit/62daf4c85f331780c4db1fd10434cb003b6d24cb))
+* 캡처를 모아서 태깅하고 설정 탭과 새 아이콘 추가 ([#32](https://github.com/acee90/snap-context/issues/32)) ([43d8808](https://github.com/acee90/snap-context/commit/43d8808d3462a39eb031b014e021450a8bfd07ce))
+* 확정 막대를 아이콘만 남기고 복사 완료 알림 추가 ([1c03878](https://github.com/acee90/snap-context/commit/1c03878ccd990020531621da315420e75a62eb8b))
+
+
+### Bug Fixes
+
+* Ubuntu Wayland에서 캡처 화면이 밀리는 문제 수정 ([7f88db3](https://github.com/acee90/snap-context/commit/7f88db36e3c8d4e17ebe4ee22dbe362ab4dc5b47))
+* 캡처 후 화면의 가려짐과 대비, 안내 개선 ([24cea98](https://github.com/acee90/snap-context/commit/24cea98f95945ba80b5e008b84e53f6afb4e0525))
+
 ## [0.3.2](https://github.com/acee90/snap-context/compare/v0.3.1...v0.3.2) (2026-12-24)
 
 
